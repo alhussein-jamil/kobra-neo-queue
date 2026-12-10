@@ -9,11 +9,11 @@ make install
 make web
 ```
 
-Open [localhost:8765](http://127.0.0.1:8765). Click **Connect** for CH340 auto-detection or enter a serial port such as `COM3` or `/dev/ttyUSB0`. Use **Files** to upload and queue a sliced `.gcode` file, then click **Start** from **Dashboard**.
+Open [localhost:8765](http://127.0.0.1:8765). Click **Connect** for CH340 auto-detection or enter a serial port such as `COM3` or `/dev/ttyUSB0`. Use **Queue → Add G-code** to upload a sliced file, then click **Start** in **Monitor**.
 
 ![ForgeQueue dashboard during a simulated print](docs/screenshots/dashboard-dark.png)
 
-[White theme](docs/screenshots/dashboard-light.png) · [Mobile dashboard](docs/screenshots/mobile.png)
+[Light theme](docs/screenshots/dashboard-light.png) · [Phone layout](docs/screenshots/mobile.png)
 
 Web prints default to manual clearing. After each copy, remove the part and click **Bed is clear**. If the queue is still running, it starts the next copy automatically. **Stop queue after current copy** leaves any remaining copies queued. Uploads stay in `queue/` by default. Web queue, history, and settings live in memory and reset when the server restarts.
 
@@ -34,14 +34,18 @@ The preset uses OrcaSlicer's **OctoPrint** host with `http://127.0.0.1:8765` for
 Slice a plate and choose **Send** from the print/export menu. Send plain `.gcode` to the root of the file library.
 
 - **Upload** saves the file under **Device → Files**. From there you can preview it, set copies, queue it, or print it.
-- **Upload and Print** starts one copy at the front of the queue when the printer is idle. Clear the plate before choosing it. If the printer is busy, disconnected, or waiting for bed-clear confirmation, the request fails and leaves the queue and file library unchanged. Remaining queued jobs follow normal bed-clear rules.
+- **Upload and Print** starts one copy at the front of the queue when the printer is idle. If bed-clear confirmation is pending, ForgeQueue saves the file, adds a job at the end of the queue, and reports a conflict in OrcaSlicer. Confirm **Bed is clear** in ForgeQueue, then click **Start** if the queue is stopped. A busy or disconnected printer without a bed-clear prompt rejects the upload. ForgeQueue tracks bed-clear confirmation through the queue and has no physical part sensor.
 - **Device** shows live progress, temperatures, queue and history. Use the studio controls there for pause, resume, live tuning, calibration, bed-clear confirmation, and emergency stop. If OrcaSlicer displays a separate web tab, use **Device Web**. The same studio is also available in a browser.
 
 Use the printer preset's connection settings to change host URLs. The built-in profiles and firmware remain managed through OrcaSlicer and the printer respectively.
 
 ## Push-off and emergency stop
 
-Use **Dashboard → Test Dry-Sweep** with an empty bed and check clearance over the entire sweep. Automatic push-off moves behind the part, lowers to the configured sweep height, pushes toward Y=0, and lifts clear. Verify the setup with the actual plate and parts under supervision before enabling **Automatic push-off** in web queue settings or using the CLI's ejection modes. The default cooling threshold is 28 °C and the default sweep height is 2 mm. The workflow turns off the heaters and waits for the threshold before moving to eject. **Skip cooldown** allows an operator to authorize early ejection for the current copy.
+Use **Monitor → Motion and extrusion → Test Dry-Sweep** with an empty bed and check clearance over the entire sweep. Automatic push-off moves behind the part, lowers to the configured sweep height, pushes toward Y=0, and lifts clear. Verify the setup with the actual plate and parts under supervision before enabling **Automatic push-off** in web queue settings or using the CLI's ejection modes. The default cooling threshold is 28 °C and the default sweep height is 2 mm. The workflow turns off the heaters and waits for the threshold before moving to eject. **Skip cooldown** allows an operator to authorize early ejection for the current copy.
+
+**Cancel** stops streaming at a command boundary. ForgeQueue waits for buffered moves, turns off the heaters and part fan, and keeps the printer connected. Clear the bed, then start the remaining queue when ready.
+
+**Cancel operation** appears while calibration or maintenance is active, including between paper-test steps. ForgeQueue lets the current firmware command finish, skips the remaining commands, and turns off both heaters. A running PID tune or probing command can take time to finish.
 
 **Emergency stop** writes `M112`, stops the host queue, and latches the session. Reset the printer and disconnect and reconnect the studio before continuing. Inspect the bed after an interrupted print. Firmware with Marlin's emergency parser can process `M112` during blocking commands. Use the printer's physical controls or power switch if firmware or USB stops responding. The server also requests a stop when closing an open printer session.
 
@@ -60,7 +64,7 @@ uv run kobra-queue web --host 127.0.0.1 --web-port 8765
 
 CLI queue mode uses automatic ejection. `--skip-final-eject` skips ejection on the last copy of an explicit batch. Folder mode moves files to `done/` after printing and ejection. To feed watch mode, finish copying each file under a temporary extension and rename it to `.gcode` when ready.
 
-**Pause** stops sending print commands at a command boundary. The printer can still execute buffered moves while they drain. The console supports one G-code command per submission. During streaming, only status and live tuning commands are accepted. Use **Calibrate** for bed mesh, auto-level, paper-test offset, PID autotune, and filament service. Jogging and EEPROM save are on **Dashboard**. Use the up and down arrow keys in the console to recall commands. Features depend on the firmware build. See [FIRMWARE.md](FIRMWARE.md).
+**Pause** stops sending print commands at a command boundary. The printer can still execute buffered moves while they drain. The console supports one G-code command per submission. During streaming, only status and live tuning commands are accepted. Use **Calibration** for bed mesh, auto-level, paper-test offset, PID autotune, and filament service. Jogging and EEPROM save are under **Monitor → Motion and extrusion**. Use the up and down arrow keys in the console to recall commands. Features depend on the firmware build. See [FIRMWARE.md](FIRMWARE.md).
 
 ## Development
 

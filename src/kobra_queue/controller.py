@@ -37,6 +37,14 @@ class OperatorError(RuntimeError):
         self.status = status
 
 
+class PrintCancelled(Exception):
+    """The operator requested a stop at the next stream boundary."""
+
+
+class OperationCancelled(Exception):
+    """The operator cancelled a calibration or maintenance operation."""
+
+
 @dataclass
 class QueueItem:
     id: str
@@ -97,6 +105,7 @@ class PrinterManager:
         self._users: dict[str, str] = {}
         self._pending: deque[str] = deque()
         self._last_poll = 0.0
+        self._temp_sample_time: float | None = None
         self._snapshot_sequence = 0
         self._studio_id = uuid.uuid4().hex
         self._log_sequence = 0
@@ -134,7 +143,9 @@ class PrinterManager:
 
     def _monitor(self) -> None:
         while not self._closing.wait(3):
-            with self._io:
+            if not self._io.acquire(blocking=False):
+                continue
+            try:
                 with self._condition:
                     printer = self._printer if self.state in {"idle", "awaiting_clear"} else None
                 if printer is not None:
@@ -142,6 +153,8 @@ class PrinterManager:
                         self._record_temp(printer.get_temperatures())
                     except Exception as exc:
                         self._fail(printer, exc)
+            finally:
+                self._io.release()
 
     def shutdown(self) -> None:
         self._closing.set()
@@ -163,6 +176,7 @@ class PrinterManager:
 
     def _record_temp(self, temperatures: Temperatures) -> None:
         with self._condition:
+            self._temp_sample_time = time.monotonic()
             self.temps = asdict(temperatures)
             self.temp_history.append({
                 "ts": datetime.now().strftime("%H:%M:%S"),
@@ -182,6 +196,7 @@ class PrinterManager:
                 raise OperatorError("Disconnect the previous session before connecting.")
             self.state = "connecting"
             self.last_error = ""
+            self._temp_sample_time = None
             self._stop.clear()
         printer = None
         with self._io:
@@ -189,18 +204,25 @@ class PrinterManager:
                 resolved = "Simulator" if self.simulated else (port or self.port or find_ch340_port())
                 printer = self._factory(resolved, baud=baud or self.baud)
                 printer.pipeline = self.pipeline
+                printer.on_temperature = self._record_temp
                 with self._condition:
                     if self._stop.is_set():
                         raise InterruptedError("Printer stopped.")
                     self._printer = printer
                 printer.connect()
+                firmware_info = printer.get_firmware_info()
                 firmware = next(
                     (line.partition("FIRMWARE_NAME:")[2].split("SOURCE_CODE_URL:", 1)[0].strip()
-                     for line in printer.get_firmware_info() if "FIRMWARE_NAME:" in line),
+                     for line in firmware_info if "FIRMWARE_NAME:" in line),
                     "",
                 )
                 if not firmware:
                     raise MarlinError("M115 did not identify a firmware.")
+                if "Cap:AUTOREPORT_TEMP:1" in firmware_info:
+                    try:
+                        printer.send_command("M155 S2")
+                    except MarlinCommandError as exc:
+                        logger.debug("Temperature auto-reporting unavailable: %s", exc)
                 self._record_temp(printer.get_temperatures())
                 with self._condition:
                     self.bed_mesh = None
@@ -323,17 +345,64 @@ class PrinterManager:
             def run() -> None:
                 try:
                     with self._io, prevent_windows_sleep():
-                        action(printer)
+                        printer.before_command = self._check_operation_cancelled
+                        try:
+                            self._check_operation_cancelled()
+                            action(printer)
+                            with self._condition:
+                                self._check_operation_cancelled()
+                                self.state = "idle"
+                        finally:
+                            printer.before_command = None
+                except OperationCancelled:
+                    try:
+                        with self._io:
+                            printer.send_command("M400")
+                            shutdown_heaters(printer)
+                            self._record_temp(printer.get_temperatures())
+                            send(printer, "G90", "M82")
+                            try:
+                                self._update_z_offset(printer.send_command("M851"))
+                            except MarlinCommandError:
+                                pass
+                            try:
+                                mesh = parse_bed_mesh(printer.send_command("M420 V"))
+                            except MarlinCommandError:
+                                mesh = None
+                            with self._condition:
+                                self.bed_mesh = mesh
+                        self._log("Calibration or maintenance cancelled.")
+                    except (OSError, MarlinError) as exc:
+                        self._fail(printer, exc)
+                    finally:
+                        with self._condition:
+                            self.paper_test_active = False
                 except Exception as exc:
                     self._fail(printer, exc)
                 finally:
                     with self._condition:
                         self._thread = None
-                        if self.state == "calibrating":
+                        if self.state in {"calibrating", "cancelling_operation"}:
                             self.state = "idle"
 
             self._thread = threading.Thread(target=run, daemon=True)
             self._thread.start()
+
+    def _check_operation_cancelled(self) -> None:
+        with self._condition:
+            self._check_stopped()
+            if self.state == "cancelling_operation":
+                raise OperationCancelled()
+
+    def cancel_operation(self) -> None:
+        with self._condition:
+            if self.state == "cancelling_operation":
+                return
+            if self.state == "idle" and self.paper_test_active:
+                self._action(lambda _: None, paper=True)
+            elif self.state != "calibrating":
+                raise OperatorError("No calibration or maintenance operation is active.")
+            self.state = "cancelling_operation"
 
     @staticmethod
     def _filename(name: str) -> str:
@@ -459,11 +528,17 @@ class PrinterManager:
         if not 1 <= copies <= MAX_COPIES:
             raise OperatorError("Repeat count must be between 1 and 999.", 400)
         with self._stage_upload(name, file) as (staging, path, preview), self._condition:
-            if start_now:
+            bed_clear_pending = start_now and bool(self.clear_prompt)
+            if start_now and not bed_clear_pending:
                 self._idle()
             # Publish the complete file without replacing any existing upload.
             os.link(staging, path)
             job = self._add_job(path, copies, user, preview)
+            if bed_clear_pending:
+                raise OperatorError(
+                    f"Bed clearance required. {job.filename} is already queued. "
+                    "Confirm Bed is clear in ForgeQueue."
+                )
             if start_now:
                 self.start_job(job.id)
             return job
@@ -555,6 +630,18 @@ class PrinterManager:
             self.state = "printing"
             self._condition.notify_all()
 
+    def cancel_job(self, job_id: str) -> None:
+        with self._condition:
+            if self.active is None or self.active.id != job_id:
+                raise OperatorError("This job is no longer active.")
+            if self.state == "cancelling":
+                return
+            if self.state not in {"printing", "paused"}:
+                raise OperatorError("Cancel is available while printing or paused.")
+            self.state = "cancelling"
+            self._pending.clear()
+            self._condition.notify_all()
+
     def _require_bed_clear(self, prompt: str) -> None:
         self.clear_prompt = prompt
         self._bed_clear_id = uuid.uuid4().hex
@@ -586,6 +673,8 @@ class PrinterManager:
     def _check_stopped(self) -> None:
         if self._stop.is_set():
             raise InterruptedError("Printer stopped.")
+        if self.state == "cancelling":
+            raise PrintCancelled()
 
     def _service_print(self, printer: MarlinPrinter) -> None:
         while True:
@@ -595,6 +684,7 @@ class PrinterManager:
                 self._pending.clear()
                 paused = self.state == "paused"
             for command in commands:
+                self._check_stopped()
                 try:
                     lines = printer.send_command(command, on_temp=self._record_temp)
                     if command_word(command) == "M290" and (match := re.search(r"Z\s*([+-]?\d+(?:\.\d+)?)", command)):
@@ -647,16 +737,27 @@ class PrinterManager:
                             break
                         self.state = "awaiting_clear" if self.clear_prompt else "starting"
         except Exception as exc:
+            cancelled = isinstance(exc, PrintCancelled)
             with self._condition:
                 if self.active is not None:
                     self._require_bed_clear("Inspect the bed after the interrupted print. Confirm it is clear.")
-                    self.active.status = "cancelled" if self._stop.is_set() else "failed"
+                    self.active.status = "cancelled" if cancelled or self._stop.is_set() else "failed"
                     self.active.elapsed_seconds += time.monotonic() - self.job_started_at
                     self.active.completed_at = datetime.now().isoformat(timespec="seconds")
                     self.queue.remove(self.active)
                     self.history.appendleft(self.active)
                     self.active = None
-            if not self._stop.is_set():
+            if cancelled and not self._stop.is_set():
+                try:
+                    with self._io:
+                        printer.send_command("M400")
+                        shutdown_heaters(printer)
+                        printer.send_command("M107")
+                except (OSError, MarlinError) as cleanup_error:
+                    self._fail(printer, cleanup_error)
+                else:
+                    self._log("Print cancelled. Confirm the bed is clear before starting the queue.")
+            elif not self._stop.is_set():
                 self._fail(printer, exc)
         finally:
             with self._condition:
@@ -908,6 +1009,16 @@ class PrinterManager:
         with self._condition:
             self._users.pop(client, None)
 
+    def position_update(self, previous: dict) -> dict | None:
+        with self._condition:
+            if self.pos == previous:
+                return None
+            self._snapshot_sequence += 1
+            return {
+                "type": "position", "studio_id": self._studio_id,
+                "sequence": self._snapshot_sequence, "pos": self.pos.copy(),
+            }
+
     def snapshot(self) -> dict:
         with self._condition:
             self._snapshot_sequence += 1
@@ -921,12 +1032,17 @@ class PrinterManager:
                 "firmware": self.firmware, "last_error": self.last_error,
                 "clear_prompt": self.clear_prompt, "clear_id": self._bed_clear_id,
                 "paper_test_active": self.paper_test_active,
+                "can_cancel_operation": self.state == "calibrating"
+                or (self.state == "idle" and self.paper_test_active and self._thread is None),
                 "z_offset": self.z_offset, "pos": self.pos.copy(), "bed_mesh": self.bed_mesh,
                 "tune": self.tune.copy(), "options": asdict(self.options), "sweep": asdict(self.sweep),
                 "temps": self.temps.copy(), "temp_history": list(self.temp_history),
+                "temp_age_s": round(time.monotonic() - self._temp_sample_time, 1)
+                if self._temp_sample_time is not None else None,
                 "logs": list(self.logs), "connected_users": sorted(set(self._users.values())),
                 "connected_count": len(self._users),
                 "active_job": job.public_data() if job else None,
+                "can_cancel": job is not None and self.state in {"printing", "paused"},
                 "worker_running": self._thread is not None,
                 "active_copy": job.completed_copies + 1 if job else 0,
                 "sent_cmds": self.sent_cmds if job else 0, "total_cmds": total,

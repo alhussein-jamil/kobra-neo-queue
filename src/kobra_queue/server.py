@@ -215,6 +215,11 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
         manager.start_job(job_id)
         return {"ok": True}
 
+    @app.post("/api/queue/{job_id}/cancel")
+    def cancel_job(job_id: str):
+        manager.cancel_job(job_id)
+        return {"ok": True}
+
     @app.delete("/api/history")
     def clear_history(completed_only: bool = False):
         manager.clear_history(completed_only)
@@ -302,6 +307,7 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
         ("queue/start", manager.start_queue),
         ("printer/disconnect", manager.disconnect), ("printer/pause", manager.pause),
         ("printer/resume", manager.resume), ("printer/estop", manager.emergency_stop),
+        ("printer/cancel-operation", manager.cancel_operation),
         ("printer/skip-cooldown", manager.skip_cooldown),
         ("printer/dry-sweep", manager.run_dry_sweep), ("printer/autolevel", manager.start_autolevel),
         ("calibrate/paper/start", manager.start_paper_test),
@@ -310,18 +316,34 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
         register_action(path, action)
 
     @app.websocket("/ws")
-    async def websocket_state(websocket: WebSocket, user: str = Query("Guest", max_length=80)):
+    async def websocket_state(
+        websocket: WebSocket, user: str = Query("Guest", max_length=80), motion: bool = False,
+    ):
         if not _local_origin(websocket.headers.get("host", ""), websocket.headers.get("origin")):
             await websocket.close(code=1008)
             return
         await websocket.accept()
         client = uuid.uuid4().hex
         manager.register_ws_user(client, user)
+        clock = asyncio.get_running_loop()
+        next_snapshot = 0.0
+        last_position = {}
         try:
             while True:
-                await websocket.send_json(manager.snapshot())
+                now = clock.time()
+                if now >= next_snapshot:
+                    snapshot = manager.snapshot()
+                    last_position = snapshot["pos"]
+                    next_snapshot = now + 0.6
+                    await websocket.send_json(snapshot)
+                elif motion and (update := manager.position_update(last_position)):
+                    last_position = update["pos"]
+                    await websocket.send_json(update)
                 try:
-                    message = await asyncio.wait_for(websocket.receive(), timeout=0.6)
+                    timeout = max(0, next_snapshot - clock.time())
+                    if motion:
+                        timeout = min(0.1, timeout)
+                    message = await asyncio.wait_for(websocket.receive(), timeout=timeout)
                 except asyncio.TimeoutError:
                     continue
                 if message["type"] == "websocket.disconnect":

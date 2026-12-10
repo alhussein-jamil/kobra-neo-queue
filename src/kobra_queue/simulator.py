@@ -32,6 +32,8 @@ class SimulatedPrinter(MarlinPrinter):
         return Temperatures(self.hotend, self.hotend_target, self.bed, self.bed_target)
 
     def send_command(self, cmd, max_resends=5, *, on_temp=None) -> list[str]:
+        if self.before_command:
+            self.before_command()
         validate_command(cmd)
         if self._stopped.wait(0.06):
             raise InterruptedError("Simulated printer stopped.")

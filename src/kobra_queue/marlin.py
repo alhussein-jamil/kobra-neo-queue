@@ -149,6 +149,8 @@ class MarlinPrinter:
         self.pipeline = pipeline
         self._numbered_ack = False
         self._rx_buf = bytearray()
+        self.on_temperature: Optional[Callable[[Temperatures], None]] = None
+        self.before_command: Optional[Callable[[], None]] = None
         self.resend_count = 0
         self.in_flight_count = 0
 
@@ -241,8 +243,10 @@ class MarlinPrinter:
                 error = line
             if lower.startswith("echo:busy:"):
                 continue
-            if on_temp and (temperatures := parse_temperatures(line)):
-                on_temp(temperatures)
+            # M105 callers already publish the temperature from their own acknowledged reply.
+            listener = on_temp or (self.on_temperature if not lower.startswith("ok") else None)
+            if listener and (temperatures := parse_temperatures(line)):
+                listener(temperatures)
             if line and len(lines) < 1024:
                 lines.append(line)
             if lower == "ok" or lower.startswith("ok "):
@@ -269,6 +273,8 @@ class MarlinPrinter:
             return []
         word = validate_command(clean)
         with self._command_lock:
+            if self.before_command:
+                self.before_command()
             if self._stopped.is_set():
                 raise InterruptedError("Printer stopped.")
             if not self._usable:

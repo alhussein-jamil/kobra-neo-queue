@@ -3,6 +3,8 @@
 const $ = id => document.getElementById(id);
 const wsUrl = new URL('/ws', location.href);
 wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+wsUrl.searchParams.set('motion', 'true');
+let positionSequence = -1;
 
 const defaults = {
   operator: 'Guest', serialPort: '', baudRate: '', printerName: 'Anycubic Kobra Neo',
@@ -60,7 +62,7 @@ function showToast(message, type = 'info') {
   dismiss.addEventListener('click', () => toast.remove());
   toast.append(text, dismiss);
   $('toastContainer').append(toast);
-  while ($('toastContainer').children.length > 4) $('toastContainer').firstElementChild.remove();
+  while ($('toastContainer').children.length > 2) $('toastContainer').firstElementChild.remove();
   setTimeout(() => toast.remove(), type === 'error' ? 8500 : 3600);
 }
 
@@ -170,7 +172,16 @@ function connectWebSocket() {
   connection.onmessage = event => {
     if (connection !== socket) return;
     try {
-      applyBackendSnapshot(JSON.parse(event.data));
+      const update = JSON.parse(event.data);
+      if (update.type === 'position') {
+        if (snapshot?.studio_id === update.studio_id && applyPosition(update) && state.activeView === 'dashboard') {
+          renderPosition();
+          if (state.visualizerTab === '3d') drawLiveNozzle3D();
+          else drawBuildPlate();
+        }
+      } else {
+        applyBackendSnapshot(update);
+      }
     } catch (error) {
       console.error('Unable to render printer state', error);
     }
@@ -193,8 +204,7 @@ function updateAvailability() {
   const port = snapshot?.port;
   const disconnect = ['idle', 'awaiting_clear', 'stopped', 'error'].includes(phase) && !snapshot?.worker_running && !paper;
   const setDisabled = (id, disabled) => { if ($(id)) $(id).disabled = Boolean(disabled || pendingControls.has($(id))); };
-  $('headerConnTag').textContent = !online ? 'OFFLINE' : snapshot?.simulated ? 'SIMULATED' : liveConnected ? 'LIVE API' : 'POLLING';
-  $('sidebarModeTag').textContent = $('headerConnTag').textContent;
+  $('headerConnTag').textContent = !online ? 'Host offline' : snapshot?.simulated ? 'Simulator' : 'Local host';
   $('headerConnectBtn').textContent = ({ disconnected: 'Connect', connecting: 'Connecting…', disconnecting: 'Disconnecting…' })[phase] || 'Disconnect';
   $('headerConnectBtn').title = port ? `Serial port: ${port}` : 'Connect to the configured serial port';
   setDisabled('headerConnectBtn', !online || (!disconnect && phase !== 'disconnected'));
@@ -202,7 +212,8 @@ function updateAvailability() {
   setDisabled('recoverBtn', !online || !disconnect);
   setDisabled('btnStartResume', !online || !(phase === 'paused' || (idle && state.queue.length)));
   setDisabled('btnPause', !online || phase !== 'printing');
-  setDisabled('btnCancel', !online || !snapshot?.active_job || ['stopping', 'stopped', 'error'].includes(phase));
+  setDisabled('btnCancel', !online || !snapshot?.can_cancel);
+  setDisabled('cancelOperationBtn', !online || !snapshot?.can_cancel_operation);
   setDisabled('btnSkipCooldown', !online || phase !== 'cooldown');
   setDisabled('bedClearBtn', !online || phase !== 'awaiting_clear');
   setDisabled('demoJobBtn', !online);
@@ -240,15 +251,23 @@ function setField(id, value) {
 function mapBackendStatus(phase) {
   return {
     disconnected: 'Disconnected', connecting: 'Connecting', disconnecting: 'Disconnecting',
-    idle: 'Idle', starting: 'Starting', printing: 'Printing', paused: 'Paused',
+    idle: 'Idle', starting: 'Starting', printing: 'Printing', paused: 'Paused', cancelling: 'Cancelling',
     finishing: 'Finishing', cooldown: 'Cooling', ejecting: 'Ejecting',
-    awaiting_clear: 'Waiting for Bed Clear', calibrating: 'Calibrating', working: 'Working',
+    awaiting_clear: 'Waiting for Bed Clear', calibrating: 'Calibrating',
+    cancelling_operation: 'Cancelling', working: 'Working',
     error: 'Halted', stopped: 'Halted', stopping: 'Stopping',
   }[phase] || 'Unknown';
 }
 
 function inferMaterial(name) {
   return (name.match(/petg|abs|tpu|pla/i)?.[0] || 'PLA').toUpperCase();
+}
+
+function applyPosition(update) {
+  if (update.sequence < positionSequence) return false;
+  positionSequence = update.sequence;
+  Object.assign(state.printer, update.pos);
+  return true;
 }
 
 function applyBackendSnapshot(snap) {
@@ -258,6 +277,7 @@ function applyBackendSnapshot(snap) {
     lastLogsKey = '';
     lastError = '';
     state.activeJob = null;
+    positionSequence = -1;
   }
   const previous = snapshot;
   snapshot = snap;
@@ -267,7 +287,7 @@ function applyBackendSnapshot(snap) {
   p.hotendTarget = snap.temps.hotend_target;
   p.bedActual = snap.temps.bed;
   p.bedTarget = snap.temps.bed_target;
-  Object.assign(p, snap.pos);
+  applyPosition(snap);
   p.zOffset = snap.z_offset;
   const z = `${p.zOffset >= 0 ? '+' : ''}${p.zOffset.toFixed(3)} mm`;
   $('zOffsetDisplay').textContent = z;
@@ -287,6 +307,12 @@ function applyBackendSnapshot(snap) {
   setField('sweepZInput', snap.sweep.sweep_z);
 
   const history = snap.temp_history.slice(-60);
+  const temperatureStatus = $('temperatureStatus');
+  const age = snap.temp_age_s;
+  const status = !snap.port || age === null ? 'No live readings'
+    : age >= 7 ? `Last reading ${Math.floor(age)}s ago` : '';
+  temperatureStatus.hidden = !status;
+  if (temperatureStatus.textContent !== status) temperatureStatus.textContent = status;
   for (const [field, key] of Object.entries({ hotendActual: 'h', hotendTarget: 'ht', bedActual: 'b', bedTarget: 'bt' })) {
     state.thermalHistory[field] = history.map(point => point[key]);
   }
@@ -301,8 +327,6 @@ function applyBackendSnapshot(snap) {
     toggleAutoStart: state.queueSettings.autoStart, toggleCooldown: state.queueSettings.cooldownBeforeNext,
   })) setToggle(id, value);
   $('toggleSimMode').textContent = snap.simulated ? 'Virtual printer active' : 'How to run';
-  $('hdrOnlineCount').textContent = snap.connected_count;
-  $('hdrOnlineUsers').title = `Connected: ${snap.connected_users.join(', ') || 'none'}`;
   const usb = snap.usb_stats;
   $('hdrUsbText').textContent = `${usb.in_flight}q · ${usb.cmds_per_sec.toFixed(0)}/s${usb.resends ? ` · ${usb.resends}r` : ''}`;
   $('btnSkipCooldown').classList.toggle('hidden', snap.state !== 'cooldown');
@@ -310,12 +334,17 @@ function applyBackendSnapshot(snap) {
   $('bedClearBanner').classList.toggle('hidden', snap.state !== 'awaiting_clear');
   $('bedClearSubtitle').textContent = snap.clear_prompt;
   $('estopBanner').classList.toggle('hidden', !['error', 'stopped'].includes(snap.state));
+  const cancellingOperation = snap.state === 'cancelling_operation';
+  $('operationBanner').classList.toggle('hidden', !snap.can_cancel_operation && !cancellingOperation);
+  const operationStatus = cancellingOperation ? 'Cancelling after the current command'
+    : snap.state === 'idle' ? 'Paper test active' : 'Calibration or maintenance in progress';
+  if ($('operationStatus').textContent !== operationStatus) $('operationStatus').textContent = operationStatus;
   $('headerPrinterName').textContent = state.settings.printerName;
   $('headerPrinterName').title = snap.firmware || state.settings.printerName;
 
   if (previous?.active_job?.id !== snap.active_job?.id || previous?.active_copy !== snap.active_copy) p.toolpathPoints.length = 0;
   if (snap.active_job && snap.sent_cmds !== previous?.sent_cmds) {
-    p.toolpathPoints.push({ x: p.x, y: p.y });
+    p.toolpathPoints.push({ x: snap.pos.x, y: snap.pos.y });
     if (p.toolpathPoints.length > 180) p.toolpathPoints.shift();
   }
   const job = snap.active_job;
@@ -388,17 +417,9 @@ function switchView(viewId) {
     if (el) el.classList.toggle('hidden', v !== viewId);
   });
 
-  document.querySelectorAll('[data-nav]').forEach(btn => {
-    const active = btn.dataset.nav === viewId;
-    btn.classList.toggle('active', active);
-    btn.style.color = active ? 'var(--accent-contrast)' : 'var(--text-secondary)';
-  });
-
-  document.querySelectorAll('[data-mnav]').forEach(btn => {
-    const active = btn.dataset.mnav === viewId;
-    btn.style.color = active ? 'var(--text-primary)' : 'var(--text-muted)';
-    btn.style.fontWeight = active ? '700' : '500';
-  });
+  $('viewTitle').textContent = document.querySelector(`[data-nav="${viewId}"] .nav-label`).textContent;
+  $('phoneMore').open = false;
+  window.scrollTo(0, 0);
 
   if (viewId === 'dashboard') {
     setTimeout(() => { drawThermalChart(); drawBuildPlate(); resize3DCanvas(); requestDraw3D(); }, 30);
@@ -416,11 +437,6 @@ function switchView(viewId) {
   }
 }
 
-function toggleSidebar() {
-  document.getElementById('sidebar').classList.toggle('collapsed');
-  setTimeout(() => { drawThermalChart(); drawBuildPlate(); resize3DCanvas(); requestDraw3D(); }, 220);
-}
-
 const _sysDarkMQ = window.matchMedia('(prefers-color-scheme: dark)');
 function applyThemeMode(mode) {
   state.themeMode = mode; // 'system' | 'dark' | 'light'
@@ -430,8 +446,10 @@ function applyThemeMode(mode) {
   document.documentElement.setAttribute('data-theme', resolved);
   document.getElementById('themeIconSun').classList.toggle('hidden', resolved === 'dark');
   document.getElementById('themeIconMoon').classList.toggle('hidden', resolved === 'light');
-  const lbl = document.getElementById('themeModeLabel');
-  if (lbl) lbl.textContent = mode === 'system' ? 'SYS' : (mode === 'dark' ? 'BLK' : 'WHT');
+  const themeName = { system: 'System', dark: 'Dark', light: 'Light' }[mode];
+  const themeLabel = `Theme: ${themeName}. Click to switch theme.`;
+  $('themeToggleBtn').title = themeLabel;
+  $('themeToggleBtn').setAttribute('aria-label', themeLabel);
   drawThermalChart();
   drawBuildPlate();
   requestDraw3D();
@@ -442,7 +460,6 @@ function toggleTheme() {
   const order = ['system', 'dark', 'light'];
   const next = order[(order.indexOf(state.themeMode || 'system') + 1) % order.length];
   applyThemeMode(next);
-  showToast(`Theme: ${next === 'system' ? 'System' : (next === 'dark' ? 'Black' : 'White')}`, 'info');
 }
 
 _sysDarkMQ.addEventListener('change', () => {
@@ -482,13 +499,14 @@ function renderQueue() {
   const totalFil = state.queue.reduce((sum, item) => sum + item.filamentG * remaining(item), 0);
   $('qStatCount').textContent = totalJobs;
   $('sidebarQueueBadge').textContent = totalJobs;
+  $('sidebarQueueBadge').hidden = !totalJobs;
   $('qStatTime').textContent = '—';
   $('qStatFilament').textContent = `${totalFil.toFixed(1)} g`;
-  $('qStatStatus').textContent = state.queueSettings.paused ? 'STOP AFTER COPY' : (snapshot?.worker_running ? 'RUNNING' : 'READY');
+  $('qStatStatus').textContent = state.queueSettings.paused ? 'Stop after copy' : (snapshot?.worker_running ? 'Running' : 'Ready');
   $('btnQueuePauseResume').textContent = state.queueSettings.paused ? 'Keep Queue Running' : 'Stop After Copy';
 
   if (state.queue.length === 0) {
-    container.innerHTML = `<div class="p-8 text-center text-xs" style="color: var(--text-muted);">No jobs in queue. Drop a <span class="font-mono">.gcode</span> file above or add from the File Library.</div>`;
+    container.innerHTML = `<div class="p-8 text-center text-xs" style="color: var(--text-muted);">Queue is empty.</div>`;
     return;
   }
 
@@ -504,11 +522,11 @@ function renderQueue() {
         <div class="font-mono text-xs font-bold px-2 py-1 rounded bg-cyan-500/15 text-cyan-400 shrink-0">#${idx + 1}</div>
         <div class="min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
-            <button type="button" onclick="previewQueueItem(${idx})" class="font-mono text-xs sm:text-sm font-semibold truncate hover:underline text-left" title="Inspect in 3D Toolpath Visualizer">${escapeHTML(job.name)}</button>
+            <button type="button" onclick="previewQueueItem(${idx})" class="file-name truncate hover:underline text-left" title="Inspect in 3D Toolpath Visualizer">${escapeHTML(job.name)}</button>
             <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10">${job.material}</span>
           </div>
           <div class="text-[11px] font-mono tabular-nums mt-1 flex flex-wrap gap-x-3 gap-y-0.5" style="color: var(--text-muted);">
-            <span>🧵 ${job.filamentG}g</span>
+            <span>${job.filamentG} g</span>
             <span>${job.completedCopies}/${job.copies} copies · ${escapeHTML(job.user)}</span>
             ${job.active ? '<span>Active</span>' : ''}
           </div>
@@ -564,14 +582,14 @@ function renderFileLibrary() {
     : 'flex flex-col gap-2.5';
 
   container.innerHTML = filtered.map(f => `
-    <div class="card p-4 flex ${state.fileViewMode === 'list' ? 'flex-col sm:flex-row sm:items-center justify-between' : 'flex-col justify-between'} gap-3">
+    <div class="card file-item flex ${state.fileViewMode === 'list' ? 'flex-col sm:flex-row sm:items-center justify-between' : 'flex-col justify-between'} gap-3">
       <div class="min-w-0">
         <div class="flex items-center gap-2">
-          <button type="button" onclick="previewLibraryFile('${f.id}')" class="font-mono text-xs font-semibold truncate hover:underline text-left" title="Inspect in 3D Toolpath Visualizer">${escapeHTML(f.name)}</button>
+          <button type="button" onclick="previewLibraryFile('${f.id}')" class="file-name truncate hover:underline text-left" title="Inspect in 3D Toolpath Visualizer">${escapeHTML(f.name)}</button>
           <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400 shrink-0">${f.material}</span>
         </div>
         <div class="text-[11px] font-mono tabular-nums mt-1.5 flex flex-wrap gap-x-3 gap-y-1" style="color: var(--text-muted);">
-          <span>💾 ${f.sizeMb} MB</span>
+          <span>${f.sizeMb} MB</span>
         </div>
       </div>
       <div class="flex items-center gap-2 shrink-0">
@@ -633,14 +651,14 @@ function renderHistory() {
   if (key === historyKey) return;
   historyKey = key;
   $('historyTableBody').innerHTML = rows.map(h => `
-    <tr class="hover:bg-white/[0.02]">
-      <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded text-[11px] font-semibold ${badgeMap[h.status]}">${escapeHTML(h.status)}</span></td>
-      <td class="py-2.5 px-3 font-semibold">${escapeHTML(h.name)}</td>
-      <td class="py-2.5 px-3">${h.material}</td>
-      <td class="py-2.5 px-3">${formatDuration(h.durationSec)}</td>
-      <td class="py-2.5 px-3">${h.filamentG} g</td>
-      <td class="py-2.5 px-3" style="color: var(--text-muted);">${escapeHTML(h.date)}</td>
-      <td class="py-2.5 px-3 text-right">
+    <tr class="hover:bg-white/[0.02]" role="row">
+      <td role="cell" class="py-2.5 px-3"><span class="px-2 py-0.5 rounded text-[11px] font-semibold ${badgeMap[h.status]}">${escapeHTML(h.status)}</span></td>
+      <td role="cell" class="py-2.5 px-3 font-semibold">${escapeHTML(h.name)}</td>
+      <td role="cell" class="py-2.5 px-3">${h.material}</td>
+      <td role="cell" class="py-2.5 px-3">${formatDuration(h.durationSec)}</td>
+      <td role="cell" class="py-2.5 px-3">${h.filamentG} g</td>
+      <td role="cell" class="py-2.5 px-3" style="color: var(--text-muted);">${escapeHTML(h.date)}</td>
+      <td role="cell" class="py-2.5 px-3 text-right">
         <button onclick="requeueHistoryItem('${h.id}')" class="surface-btn px-2.5 py-1 text-[11px] text-cyan-400 font-sans font-semibold">Re-queue</button>
       </td>
     </tr>
@@ -693,12 +711,14 @@ function drawThermalChart() {
   };
 
   const cs = getComputedStyle(document.documentElement);
-  const fg = cs.getPropertyValue('--text-primary').trim() || '#ffffff';
-  const muted = cs.getPropertyValue('--text-muted').trim() || '#737373';
-  drawSeries(state.thermalHistory.hotendTarget, muted, true);
-  drawSeries(state.thermalHistory.bedTarget, muted, true);
-  drawSeries(state.thermalHistory.hotendActual, fg, false);
-  drawSeries(state.thermalHistory.bedActual, muted, false);
+  const hotend = cs.getPropertyValue('--trace-hotend').trim();
+  const bed = cs.getPropertyValue('--trace-bed').trim();
+  ctx.globalAlpha = 0.5;
+  drawSeries(state.thermalHistory.hotendTarget, hotend, true);
+  drawSeries(state.thermalHistory.bedTarget, bed, true);
+  ctx.globalAlpha = 1;
+  drawSeries(state.thermalHistory.hotendActual, hotend);
+  drawSeries(state.thermalHistory.bedActual, bed);
 }
 
 function drawBuildPlate() {
@@ -770,7 +790,7 @@ let preview3DData = null;
 let loadedPreviewFile = null;
 let raf3DPending = false;
 let lastMeshSig = '';
-const cam3D = { yaw: -0.68, pitch: 0.56, zoom: 1.45, panX: 0, panY: 0, tx: 110, ty: 110, tz: 10 };
+const cam3D = { yaw: -0.68, pitch: 0.56, zoom: 1.1, panX: 0, panY: 0, tx: 110, ty: 110, tz: 0 };
 const pointers3D = new Map();
 let lastPinchDist3D = 0;
 let lastPinchMid3D = null;
@@ -807,10 +827,10 @@ function resetCamera3D(mode) {
   cam3D.panX = 0; cam3D.panY = 0;
   const vx = state.settings.volX || 220;
   const vy = state.settings.volY || 220;
-  cam3D.tx = vx / 2; cam3D.ty = vy / 2; cam3D.tz = 10;
-  if (mode === 'top') { cam3D.yaw = 0; cam3D.pitch = 1.54; cam3D.zoom = 1.3; setActiveCamBtn3D('camTop'); }
-  else if (mode === 'front') { cam3D.yaw = 0; cam3D.pitch = 0.08; cam3D.zoom = 1.5; setActiveCamBtn3D('camFront'); }
-  else { cam3D.yaw = -0.68; cam3D.pitch = 0.56; cam3D.zoom = 1.45; setActiveCamBtn3D('camIso'); }
+  cam3D.tx = vx / 2; cam3D.ty = vy / 2; cam3D.tz = 0;
+  if (mode === 'top') { cam3D.yaw = 0; cam3D.pitch = 1.54; cam3D.zoom = 1.03; setActiveCamBtn3D('camTop'); }
+  else if (mode === 'front') { cam3D.yaw = 0; cam3D.pitch = 0.08; cam3D.zoom = 1.13; setActiveCamBtn3D('camFront'); }
+  else { cam3D.yaw = -0.68; cam3D.pitch = 0.56; cam3D.zoom = 1.1; setActiveCamBtn3D('camIso'); }
   requestDraw3D();
 }
 
@@ -1032,11 +1052,24 @@ function draw3D() {
     }
   }
 
-  const followsJob = $('followLive').checked && state.activeJob?.name === preview3DData?.filename;
-  if (snapshot?.port && (!preview3DData || followsJob)) {
-    drawNozzle3D(ctx, state.printer, w, h, isLight);
-  }
+  ctx.restore();
+  drawLiveNozzle3D();
+}
 
+function drawLiveNozzle3D() {
+  const toolpath = $('view3d');
+  const overlay = $('nozzleCanvas');
+  if (!toolpath.width || !toolpath.height) return;
+  if (overlay.width !== toolpath.width) overlay.width = toolpath.width;
+  if (overlay.height !== toolpath.height) overlay.height = toolpath.height;
+  const ctx = overlay.getContext('2d');
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+  const followsJob = $('followLive').checked && state.activeJob?.name === preview3DData?.filename;
+  if (!snapshot?.port || (preview3DData && !followsJob)) return;
+  const dpr = window.devicePixelRatio || 1;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  drawNozzle3D(ctx, state.printer, overlay.width / dpr, overlay.height / dpr, state.theme === 'light');
   ctx.restore();
 }
 
@@ -1200,39 +1233,26 @@ function renderBedMesh(mesh, force = false) {
 /* =========================================================================
    11. UI SYNCHRONIZATION & 1-SECOND SIMULATION TICK
    ========================================================================= */
+function renderPosition() {
+  const { x, y, z } = state.printer;
+  $('coordX').textContent = x.toFixed(1);
+  $('coordY').textContent = y.toFixed(1);
+  $('coordZ').textContent = z.toFixed(2);
+}
+
 function updateUI() {
   const p = state.printer;
   const job = state.activeJob;
 
-  // Header telemetry
-  document.getElementById('hdrHotend').textContent = `${p.hotendActual.toFixed(1)}°`;
-  document.getElementById('hdrHotendTarget').textContent = `/ ${p.hotendTarget}°`;
-  document.getElementById('hdrBed').textContent = `${p.bedActual.toFixed(1)}°`;
-  document.getElementById('hdrBedTarget').textContent = `/ ${p.bedTarget}°`;
-  if ($('hdrStatePill').textContent !== p.status.toUpperCase()) $('hdrStatePill').textContent = p.status.toUpperCase();
-
-  const pillColors = {
-    Printing: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-    Heating: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-    Paused: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30',
-    'Waiting for Bed Clear': 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-    Halted: 'bg-red-500/20 text-red-400 border-red-500/40',
-    Idle: 'bg-slate-500/15 text-slate-400 border-slate-500/30'
-  };
-  document.getElementById('hdrStatePill').className = `px-2.5 py-1.5 rounded-lg font-semibold uppercase tracking-wider text-[11px] border ${pillColors[p.status] || pillColors.Idle}`;
-  const dotColor = p.status === 'Halted' ? 'bg-red-500' : snapshot?.port ? 'bg-emerald-500' : 'bg-slate-500';
-  $('headerStatusDot').className = `pulse-dot w-2.5 h-2.5 rounded-full shrink-0 ${dotColor}`;
+  if ($('hdrStatePill').textContent !== p.status) $('hdrStatePill').textContent = p.status;
+  $('headerStatusDot').dataset.state = p.status === 'Halted' ? 'error' : snapshot?.port ? 'connected' : 'offline';
 
   // Dashboard temps & coords
   document.getElementById('dashHotendActual').textContent = `${p.hotendActual.toFixed(1)}°C`;
   document.getElementById('dashBedActual').textContent = `${p.bedActual.toFixed(1)}°C`;
   document.getElementById('coldExtrudeWarn').classList.toggle('hidden', p.hotendActual >= 170);
-  document.getElementById('coordX').textContent = p.x.toFixed(1);
-  document.getElementById('coordY').textContent = p.y.toFixed(1);
-  document.getElementById('coordZ').textContent = p.z.toFixed(2);
+  renderPosition();
 
-  // Active Job Hero
-  document.getElementById('jobStateBadge').textContent = p.status.toUpperCase();
   document.getElementById('btnStartResumeLabel').textContent = p.status === 'Paused' ? 'Resume' : 'Start';
 
   if (job) {
@@ -1241,26 +1261,27 @@ function updateUI() {
       : Math.min(100, Math.round((job.elapsedSec / Math.max(1, job.totalTimeSec)) * 100));
     const usedFil = ((pct / 100) * job.totalFilamentG).toFixed(1);
     $('jobFileName').textContent = job.copies > 1 ? `${job.name} · ${job.copy}/${job.copies}` : job.name;
-    document.getElementById('jobMaterialBadge').textContent = job.material;
+    $('jobMaterialBadge').textContent = job.material;
+    $('jobMaterialBadge').hidden = !job.material || job.material === 'Unknown';
+    $('jobFileName').title = job.name;
     document.getElementById('jobProgressPct').textContent = `${pct}%`;
-    document.getElementById('jobLayerShort').textContent = `L ${job.currentLayer}/${job.totalLayers}`;
     document.getElementById('jobLayerFull').textContent = `${job.currentLayer} / ${job.totalLayers}`;
     document.getElementById('jobFilament').textContent = `${usedFil} / ${job.totalFilamentG} g`;
     document.getElementById('jobElapsed').textContent = formatDuration(job.elapsedSec);
     document.getElementById('jobRemaining').textContent = job.remainingSec == null ? '—' : formatDuration(job.remainingSec);
     document.getElementById('jobLinearBar').style.width = `${pct}%`;
-    document.getElementById('progressRingCircle').style.strokeDashoffset = 326.72 - (326.72 * pct) / 100;
+    $('jobProgress').setAttribute('aria-valuenow', pct);
   } else {
     document.getElementById('jobFileName').textContent = 'No active print';
-    document.getElementById('jobMaterialBadge').textContent = '—';
+    $('jobMaterialBadge').hidden = true;
+    $('jobFileName').removeAttribute('title');
     document.getElementById('jobProgressPct').textContent = '0%';
-    document.getElementById('jobLayerShort').textContent = 'L 0/0';
-    document.getElementById('jobLayerFull').textContent = '0 / 0';
-    document.getElementById('jobFilament').textContent = '0.0 / 0.0 g';
-    document.getElementById('jobElapsed').textContent = '00:00:00';
-    document.getElementById('jobRemaining').textContent = '00:00:00';
+    document.getElementById('jobLayerFull').textContent = '—';
+    document.getElementById('jobFilament').textContent = '—';
+    document.getElementById('jobElapsed').textContent = '—';
+    document.getElementById('jobRemaining').textContent = '—';
     document.getElementById('jobLinearBar').style.width = '0%';
-    document.getElementById('progressRingCircle').style.strokeDashoffset = 326.72;
+    $('jobProgress').setAttribute('aria-valuenow', 0);
   }
 }
 async function togglePrinterConnection() {
@@ -1283,8 +1304,14 @@ function executeEmergencyStop() {
 }
 
 function requestCancelJob() {
-  if (!state.activeJob) return;
-  openConfirmModal('Cancel active print?', `Stop ${state.activeJob.name} and halt the printer session?`, 'Cancel print', executeEmergencyStop);
+  const job = state.activeJob;
+  if (!job || !snapshot?.can_cancel) return;
+  openConfirmModal('Cancel active print?', `Stop ${job.name} after buffered moves finish?`, 'Cancel print', () =>
+    action(`/queue/${job.id}/cancel`, { success: 'Cancel requested.', control: $('btnCancel') }));
+}
+
+function cancelOperation() {
+  return action('/printer/cancel-operation', { control: $('cancelOperationBtn') });
 }
 
 async function recoverFromEstop() {

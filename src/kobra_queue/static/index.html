@@ -2,151 +2,53 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>ForgeQueue · Kobra Neo</title>
   <link rel="stylesheet" href="/static/tailwind.css" />
   <link rel="stylesheet" href="/static/studio.css" />
   <script defer src="/static/studio.js"></script>
 </head>
-<body class="min-h-screen flex flex-col">
+<body>
 
-  <!-- =========================================================================
-       APP SHELL: SIDEBAR + MAIN CONTENT
-       ========================================================================= -->
-  <div class="flex flex-1 min-h-screen">
-
-    <!-- DESKTOP COLLAPSIBLE SIDEBAR -->
-    <aside id="sidebar" class="sidebar hidden lg:flex flex-col shrink-0 border-r" style="background-color: var(--bg-card); border-color: var(--border-subtle);">
-      <!-- Brand Header -->
-      <div class="h-16 px-4 flex items-center justify-between border-b" style="border-color: var(--border-subtle);">
-        <div class="flex items-center gap-3 overflow-hidden">
-          <div class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-cyan-500/15 border border-cyan-500/30 text-cyan-400">
-            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2L2 7l10 5 10-5-10-5z"/>
-              <path d="M2 17l10 5 10-5"/>
-              <path d="M2 12l10 5 10-5"/>
-            </svg>
-          </div>
-          <div class="brand-text leading-tight truncate">
-            <div class="font-bold text-sm tracking-tight">ForgeQueue</div>
-            <div class="text-[11px] font-mono" style="color: var(--text-muted);">v2.4 UNIVERSAL</div>
-          </div>
-        </div>
-        <button id="sidebarToggleBtn" onclick="toggleSidebar()" title="Collapse sidebar" class="p-1.5 rounded-md hover:bg-white/5 transition-colors" style="color: var(--text-secondary);">
-          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
-        </button>
-      </div>
-
-      <!-- Navigation Links -->
-      <nav class="flex-1 p-3 space-y-1">
-        <button onclick="switchView('dashboard')" data-nav="dashboard" class="nav-item active w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border border-transparent transition-all">
-          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
-          <span class="nav-label">Dashboard</span>
-        </button>
-        <button onclick="switchView('queue')" data-nav="queue" class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium border border-transparent transition-all" style="color: var(--text-secondary);">
-          <span class="flex items-center gap-3">
-            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-            <span class="nav-label">Print Queue</span>
-          </span>
-          <span id="sidebarQueueBadge" class="nav-label font-mono text-[11px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400">0</span>
-        </button>
-        <button onclick="switchView('files')" data-nav="files" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border border-transparent transition-all" style="color: var(--text-secondary);">
-          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-          <span class="nav-label">File Library</span>
-        </button>
-        <button onclick="switchView('console')" data-nav="console" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border border-transparent transition-all" style="color: var(--text-secondary);">
-          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-          <span class="nav-label">Console & Macros</span>
-        </button>
-        <button onclick="switchView('calibration')" data-nav="calibration" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border border-transparent transition-all" style="color: var(--text-secondary);">
-          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
-          <span class="nav-label">Calibration</span>
-        </button>
-        <button onclick="switchView('history')" data-nav="history" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border border-transparent transition-all" style="color: var(--text-secondary);">
-          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-          <span class="nav-label">History</span>
-        </button>
-        <button onclick="switchView('settings')" data-nav="settings" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium border border-transparent transition-all" style="color: var(--text-secondary);">
-          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span class="nav-label">Settings</span>
-        </button>
+  <div class="workspace">
+    <aside id="sidebar" class="studio-sidebar">
+      <div class="brand"><svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true"><path d="M5 8.5 13 4l8 4.5-8 4.5-8-4.5Z" fill="currentColor"/><path d="m5 13 8 4.5 8-4.5M5 17.5 13 22l8-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>ForgeQueue</span></div>
+      <nav class="studio-nav" aria-label="Workspace">
+        <button type="button" class="nav-item" data-nav="dashboard" onclick="switchView('dashboard')"><svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span class="nav-label">Monitor</span></button>
+<button type="button" class="nav-item" data-nav="queue" onclick="switchView('queue')"><svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><span class="nav-label">Queue</span><span id="sidebarQueueBadge" class="nav-count" hidden>0</span></button>
+<button type="button" class="nav-item" data-nav="files" onclick="switchView('files')"><svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span class="nav-label">Files</span></button>
+<button type="button" class="nav-item" data-nav="console" onclick="switchView('console')"><svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span class="nav-label">Console</span></button>
+<button type="button" class="nav-item" data-nav="calibration" onclick="switchView('calibration')"><svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg><span class="nav-label">Calibration</span></button>
+<button type="button" class="nav-item" data-nav="history" onclick="switchView('history')"><svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg><span class="nav-label">History</span></button>
+<button type="button" class="nav-item" data-nav="settings" onclick="switchView('settings')"><svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span class="nav-label">Settings</span></button>
       </nav>
-
-      <!-- Sidebar Footer -->
-      <div class="p-3 border-t text-xs" style="border-color: var(--border-subtle); color: var(--text-muted);">
-        <div class="sidebar-footer-text flex items-center justify-between font-mono">
-          <span>API ADAPTER</span>
-          <span id="sidebarModeTag" class="text-emerald-400">OFFLINE</span>
-        </div>
+      <div class="sidebar-footer">
+        <span id="headerConnTag" class="transport-status"></span>
+        <span id="hdrUsbStats" title="USB stream"><span id="hdrUsbText">—</span></span>
       </div>
     </aside>
-
-    <!-- MAIN COLUMN -->
-    <div class="flex-1 flex flex-col min-w-0 pb-20 lg:pb-0">
-
-      <!-- ===================================================================
-           PERSISTENT TOP HEADER BAR
-           =================================================================== -->
-      <header class="sticky top-0 z-30 h-16 px-4 lg:px-6 flex items-center justify-between gap-3 border-b backdrop-blur-md" style="background-color: color-mix(in srgb, var(--bg-card) 88%, transparent); border-color: var(--border-subtle);">
-        <!-- Left: Printer Selector & Connection Status Pill -->
-        <div class="flex items-center gap-3 min-w-0">
-          <div class="lg:hidden w-8 h-8 rounded-lg flex items-center justify-center shrink-0 bg-cyan-500/15 border border-cyan-500/30 text-cyan-400">
-            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-          </div>
-          <div class="surface px-3 py-1.5 flex items-center gap-2.5 min-w-0">
-            <span id="headerStatusDot" class="pulse-dot w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0"></span>
-            <div class="truncate">
-              <div class="flex items-center gap-2">
-                <span id="headerPrinterName" class="text-xs sm:text-sm font-semibold truncate">Anycubic Kobra Neo</span>
-                <span id="headerConnTag" class="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">OFFLINE</span>
-              </div>
-            </div>
-          </div>
-          <button id="headerConnectBtn" onclick="togglePrinterConnection()" class="surface-btn px-2.5 py-1.5 text-xs font-mono font-semibold text-cyan-400 shrink-0">Connect</button>
-        </div>
-
-        <!-- Center: Quick Live Telemetry Pills -->
-        <div class="hidden md:flex items-center gap-2 font-mono tabular-nums text-xs whitespace-nowrap">
-          <div class="surface px-2.5 py-1.5 flex items-center gap-1.5 shrink-0" title="Hotend Temperature">
-            <span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>
-            <span style="color: var(--text-muted);">NOZ</span>
-            <span id="hdrHotend" class="font-semibold">—</span>
-            <span id="hdrHotendTarget" style="color: var(--text-muted);"></span>
-          </div>
-          <div class="surface px-2.5 py-1.5 flex items-center gap-1.5 shrink-0" title="Heated Bed Temperature">
-            <span class="w-2 h-2 rounded-full bg-rose-400 shrink-0"></span>
-            <span style="color: var(--text-muted);">BED</span>
-            <span id="hdrBed" class="font-semibold">—</span>
-            <span id="hdrBedTarget" style="color: var(--text-muted);"></span>
-          </div>
-          <div id="hdrStatePill" role="status" class="px-2.5 py-1.5 rounded-lg font-semibold uppercase tracking-wider text-[11px] shrink-0 bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">CONNECTING</div>
-          <div id="hdrOnlineUsers" class="hidden xl:flex surface px-2.5 py-1.5 items-center gap-1.5 text-[11px] shrink-0" title="Connected Web Clients">
-            <span style="color: var(--text-muted);">ONLINE</span>
-            <span id="hdrOnlineCount" class="font-semibold">0</span>
-          </div>
-          <div id="hdrUsbStats" class="hidden 2xl:flex surface px-2.5 py-1.5 items-center gap-1.5 text-[11px] shrink-0" title="USB Serial Pipeline (In-Flight / Cmds per sec / Resends)">
-            <span style="color: var(--text-muted);">USB</span>
-            <span id="hdrUsbText" class="font-semibold">0q • 0/s</span>
+    <div class="studio-content">
+      <header class="studio-header">
+        <div class="printer-identity">
+          <span id="headerStatusDot" class="status-dot"></span>
+          <div class="min-w-0">
+            <div id="headerPrinterName" class="printer-name">Anycubic Kobra Neo</div>
+            <div id="hdrStatePill" role="status" class="printer-state">Connecting</div>
           </div>
         </div>
-
-        <!-- Right: Theme Toggle & E-STOP -->
-        <div class="flex items-center gap-2.5 shrink-0">
-          <button onclick="toggleTheme()" id="themeToggleBtn" title="Theme: System / Black / White" class="surface-btn px-2.5 py-1.5 flex items-center gap-1.5 font-mono text-[11px] font-semibold">
+        <div class="header-actions">
+          <button id="headerConnectBtn" type="button" class="surface-btn" onclick="togglePrinterConnection()">Connect</button>
+          <button onclick="toggleTheme()" id="themeToggleBtn" title="Switch theme" aria-label="Switch theme" class="surface-btn px-2.5 py-1.5 flex items-center gap-1.5 font-mono text-[11px] font-semibold">
             <svg id="themeIconSun" class="w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
             <svg id="themeIconMoon" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            <span id="themeModeLabel">SYS</span>
           </button>
-
-          <button id="emergencyStop" onclick="requestEmergencyStop()" class="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-mono font-bold text-xs tracking-wider flex items-center gap-1.5 shadow-lg shadow-red-600/25 border border-red-400/40 transition-all">
+          <button id="emergencyStop" aria-label="Emergency stop" onclick="requestEmergencyStop()" class="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-mono font-bold text-xs tracking-wider flex items-center gap-1.5 shadow-lg shadow-red-600/25 border border-red-400/40 transition-all">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-            <span>E-STOP</span>
+            <span>E-stop</span>
           </button>
         </div>
       </header>
-
-      <!-- EMERGENCY STOP RECOVERY BANNER -->
-      <div id="estopBanner" class="hidden px-4 lg:px-6 pt-4">
+<div id="estopBanner" class="hidden px-4 lg:px-6 pt-4">
         <div class="rounded-xl p-4 bg-red-500/15 border border-red-500/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div class="flex items-center gap-3">
             <div class="w-9 h-9 rounded-lg bg-red-500/20 text-red-400 flex items-center justify-center shrink-0">
@@ -162,8 +64,6 @@
           </button>
         </div>
       </div>
-
-      <!-- BED CLEAR CONFIRMATION BANNER -->
       <div id="bedClearBanner" class="hidden px-4 lg:px-6 pt-4">
         <div class="rounded-xl p-4 bg-amber-500/15 border border-amber-500/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div class="flex items-center gap-3">
@@ -171,111 +71,66 @@
               <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
             </div>
             <div>
-              <div class="font-semibold text-sm text-amber-400">Print Complete — Confirm Build Plate is Clear</div>
+              <div class="font-semibold text-sm text-amber-400">Clear the bed</div>
               <div id="bedClearSubtitle" class="text-xs" style="color: var(--text-secondary);">Remove the finished part from the build plate before starting the next queued job.</div>
             </div>
           </div>
           <button id="bedClearBtn" onclick="confirmBedClear()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shrink-0 flex items-center gap-2">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-            <span>Bed is Clear — Start Next</span>
+            <span>Bed is clear</span>
           </button>
         </div>
       </div>
+      <div id="operationBanner" class="hidden">
+        <div class="card flex flex-wrap items-center justify-between gap-2">
+          <div id="operationStatus" role="status" class="text-sm font-semibold">Calibration or maintenance in progress</div>
+          <button id="cancelOperationBtn" type="button" class="surface-btn px-3 text-xs font-semibold" onclick="cancelOperation()">Cancel operation</button>
+        </div>
+      </div>
+      <main class="studio-main">
+        <h1 id="viewTitle">Monitor</h1>
 
-      <!-- ===================================================================
-           VIEWPORT CONTAINER
-           =================================================================== -->
-      <main class="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
-
-        <!-- =================================================================
-             VIEW 1: DASHBOARD (LIVE CONTROL & TELEMETRY)
-             ================================================================= -->
-        <section id="view-dashboard" class="space-y-5">
-          <!-- Top Row: Active Job Hero + Thermal Chart -->
-          <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
-
-            <!-- ACTIVE JOB HERO PANEL (7 cols) -->
-            <div class="card p-5 xl:col-span-7 flex flex-col justify-between gap-5">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2 mb-1">
-                    <span class="text-[11px] font-mono uppercase tracking-wider" style="color: var(--text-muted);">Active Print Job</span>
-                    <span id="jobMaterialBadge" class="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-400 font-semibold">—</span>
-                    <span id="jobStateBadge" class="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-semibold">CONNECTING</span>
-                  </div>
-                  <h1 id="jobFileName" class="text-lg sm:text-xl font-bold truncate font-mono">No active print</h1>
-                </div>
-
-                <!-- Primary Job Controls -->
-                <div class="flex flex-wrap items-center gap-2">
-                  <button id="btnStartResume" onclick="handleStartResume()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors">
-                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    <span id="btnStartResumeLabel">Start</span>
-                  </button>
-                  <button id="btnPause" onclick="handlePause()" class="surface-btn px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5">
-                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
-                    <span>Pause</span>
-                  </button>
-                  <button id="btnSkipCooldown" onclick="handleSkipCooldown()" class="surface-btn px-3 py-2 text-xs font-semibold hidden items-center gap-1.5" title="Skip the remaining cooldown">
-                    <span>Skip Cooldown</span>
-                  </button>
-                  <button id="btnCancel" onclick="requestCancelJob()" class="surface-btn px-3.5 py-2 text-xs font-semibold text-red-400 hover:border-red-500/40 flex items-center gap-1.5">
-                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                    <span>Cancel</span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Progress Ring + Metrics Grid -->
-              <div class="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
-                <!-- Circular Progress Ring -->
-                <div class="sm:col-span-4 flex justify-center">
-                  <div class="relative w-32 h-32">
-                    <svg class="w-full h-full -rotate-90" viewBox="0 0 120 120">
-                      <circle cx="60" cy="60" r="52" fill="none" stroke="var(--bg-surface-hover)" stroke-width="8" />
-                      <circle id="progressRingCircle" cx="60" cy="60" r="52" fill="none" stroke="#10B981" stroke-width="8" stroke-linecap="round" stroke-dasharray="326.72" stroke-dashoffset="180" style="transition: stroke-dashoffset 0.5s ease;" />
-                    </svg>
-                    <div class="absolute inset-0 flex flex-col items-center justify-center font-mono tabular-nums">
-                      <span id="jobProgressPct" class="text-2xl font-bold">0%</span>
-                      <span id="jobLayerShort" class="text-[11px]" style="color: var(--text-muted);">L 0/0</span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Telemetry Grid -->
-                <div class="sm:col-span-8 space-y-3">
-                  <div class="grid grid-cols-2 gap-3 font-mono tabular-nums">
-                    <div class="surface p-3">
-                      <div class="text-[10px] uppercase tracking-wider" style="color: var(--text-muted);">Layer Progress</div>
-                      <div id="jobLayerFull" class="text-sm font-semibold mt-0.5">0 / 0</div>
-                    </div>
-                    <div class="surface p-3">
-                      <div class="text-[10px] uppercase tracking-wider" style="color: var(--text-muted);">Filament Used</div>
-                      <div id="jobFilament" class="text-sm font-semibold mt-0.5">0.0 / 0.0 g</div>
-                    </div>
-                    <div class="surface p-3">
-                      <div class="text-[10px] uppercase tracking-wider" style="color: var(--text-muted);">Elapsed Time</div>
-                      <div id="jobElapsed" class="text-sm font-semibold mt-0.5">—</div>
-                    </div>
-                    <div class="surface p-3">
-                      <div class="text-[10px] uppercase tracking-wider" style="color: var(--text-muted);">Remaining ETA</div>
-                      <div id="jobRemaining" class="text-sm font-semibold mt-0.5 text-cyan-400">—</div>
-                    </div>
-                  </div>
-                  <!-- Linear Progress Bar -->
-                  <div class="w-full h-2 rounded-full overflow-hidden" style="background-color: var(--bg-surface-hover);">
-                    <div id="jobLinearBar" class="h-full bg-emerald-500 rounded-full transition-all duration-500" style="width: 45%;"></div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Speed & Flow Override Sliders -->
+        <section id="view-dashboard" class="monitor-grid" aria-label="Print monitor">
+          <article class="card monitor-job">
+            <div class="job-heading">
+              <h2 id="jobFileName" title="Current print">No active print</h2>
+              <span id="jobMaterialBadge" class="job-material" hidden></span>
+              <strong id="jobProgressPct">0%</strong>
+            </div>
+            <div id="jobProgress" class="job-track" role="progressbar" aria-label="Print progress" aria-valuenow="0">
+              <div id="jobLinearBar"></div>
+            </div>
+            <dl class="job-metrics">
+              <div><dt>Layer</dt><dd id="jobLayerFull">—</dd></div>
+              <div><dt>Elapsed</dt><dd id="jobElapsed">—</dd></div>
+              <div><dt>Remaining</dt><dd id="jobRemaining">—</dd></div>
+              <div><dt>Filament</dt><dd id="jobFilament">—</dd></div>
+            </dl>
+            <div class="job-actions">
+              <button id="btnStartResume" onclick="handleStartResume()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                <span id="btnStartResumeLabel">Start</span>
+              </button>
+              <button id="btnPause" onclick="handlePause()" class="surface-btn px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                <span>Pause</span>
+              </button>
+              <button id="btnSkipCooldown" onclick="handleSkipCooldown()" class="surface-btn px-3 py-2 text-xs font-semibold hidden items-center gap-1.5" title="Skip the remaining cooldown">
+                <span>Skip Cooldown</span>
+              </button>
+              <button id="btnCancel" onclick="requestCancelJob()" class="surface-btn px-3.5 py-2 text-xs font-semibold text-red-400 hover:border-red-500/40 flex items-center gap-1.5">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                <span>Cancel</span>
+              </button>
+            </div>
+            <details class="tune-disclosure">
+              <summary>Speed and flow</summary>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t" style="border-color: var(--border-subtle);">
                 <div>
                   <div class="flex items-center justify-between text-xs mb-1.5 gap-2">
-                    <span style="color: var(--text-secondary);">Print Speed Override (M220)</span>
+                    <span style="color: var(--text-secondary);">Speed</span>
                     <div class="flex items-center gap-1.5">
-                      <input id="speedInput" type="number" min="10" max="300" step="5" value="100" onchange="setSpeedOverride(this.value)" class="input-field w-16 h-6 px-1.5 text-center font-mono text-xs tabular-nums" />
+                      <input id="speedInput" aria-label="Speed override percent" type="number" min="10" max="300" step="5" value="100" onchange="setSpeedOverride(this.value)" class="input-field w-16 h-6 px-1.5 text-center font-mono text-xs tabular-nums" />
                       <span id="speedOverrideVal" class="font-mono font-semibold tabular-nums text-cyan-400">100%</span>
                     </div>
                   </div>
@@ -283,39 +138,83 @@
                 </div>
                 <div>
                   <div class="flex items-center justify-between text-xs mb-1.5">
-                    <span style="color: var(--text-secondary);">Extrusion Flow Rate (M221)</span>
+                    <span style="color: var(--text-secondary);">Flow</span>
                     <span id="flowOverrideVal" class="font-mono font-semibold tabular-nums text-cyan-400">100%</span>
                   </div>
                   <input id="flowSlider" aria-label="Flow override" type="range" min="50" max="150" step="1" value="100" oninput="showOverride('flow', this.value)" onchange="setFlowOverride(this.value)" />
                 </div>
+            </details>
+          </article>
+          <div class="card monitor-visual">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1 p-1 rounded-lg" style="background-color: var(--bg-surface);">
+                  <button id="tabBtn3D" onclick="setVisualizerTab('3d')" class="px-3 py-1.5 rounded-md text-xs font-semibold bg-cyan-500/15 text-cyan-400 transition-colors">3D</button>
+                  <button id="tabBtnPlate" aria-label="2D build plate" onclick="setVisualizerTab('plate')" class="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors" style="color: var(--text-secondary);">Plate</button>
+                </div>
+                <div class="font-mono text-xs tabular-nums flex items-center gap-3" style="color: var(--text-secondary);">
+                  <span>X:<strong id="coordX" class="ml-1" style="color: var(--text-primary);">110.0</strong></span>
+                  <span>Y:<strong id="coordY" class="ml-1" style="color: var(--text-primary);">110.0</strong></span>
+                  <span>Z:<strong id="coordZ" class="ml-1" style="color: var(--text-primary);">22.40</strong></span>
+                </div>
+              </div>
+
+              <div id="visTab3D" class="flex flex-col gap-2.5">
+                <div class="relative w-full h-72 sm:h-80 rounded-lg overflow-hidden border" style="background-color: var(--bg-surface); border-color: var(--border-subtle);">
+                  <canvas id="view3d" aria-label="3D toolpath preview" class="w-full h-full block"></canvas>
+                  <canvas id="nozzleCanvas" aria-hidden="true" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+                  <div class="absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+                    <div class="flex items-center gap-1 pointer-events-auto">
+                      <button id="camIso" onclick="resetCamera3D('iso')" class="cam-btn active">Iso</button>
+                      <button id="camTop" onclick="resetCamera3D('top')" class="cam-btn">Top</button>
+                      <button id="camFront" onclick="resetCamera3D('front')" class="cam-btn">Front</button>
+                      <button id="camFit" onclick="fitModel3D()" class="cam-btn">Fit</button>
+                    </div>
+                    <div id="preview3dInfo" class="px-2 py-1 rounded text-[10px] font-mono border truncate max-w-[60%]" style="background-color: color-mix(in srgb, var(--bg-card) 88%, transparent); border-color: var(--border-subtle); color: var(--text-secondary);">
+                      No toolpath
+                    </div>
+                  </div>
+                  <div class="absolute right-2.5 top-1/2 -translate-y-1/2 flex flex-col gap-1.5">
+                    <button onclick="zoom3D(1.22)" title="Zoom In" class="cam-btn w-7 h-7 flex items-center justify-center text-sm">+</button>
+                    <button onclick="zoom3D(0.82)" title="Zoom Out" class="cam-btn w-7 h-7 flex items-center justify-center text-sm">−</button>
+                  </div>
+                  <div class="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
+                    <span id="live3dLayerHud" class="px-2 py-0.5 rounded text-[10px] font-mono border tabular-nums" style="background-color: color-mix(in srgb, var(--bg-card) 88%, transparent); border-color: var(--border-subtle); color: var(--text-primary);">
+                      L 0 / 0
+                    </span>
+                  </div>
+                </div>
+                <div class="surface px-3 py-2 flex items-center gap-3">
+                  <label class="flex items-center gap-1.5 text-xs font-mono cursor-pointer shrink-0 select-none" style="color: var(--text-secondary);">
+                    <input type="checkbox" id="followLive" checked onchange="onToggleFollow()" class="accent-current" />
+                    <span>Follow</span>
+                  </label>
+                  <input id="layerSlider" aria-label="Toolpath layer" type="range" disabled min="0" max="0" value="0" oninput="onScrubLayer(true)" class="flex-1" />
+                  <span id="layerZLabel" class="font-mono text-[11px] tabular-nums shrink-0 min-w-[74px] text-right" style="color: var(--text-muted);">Z 0.00 mm</span>
+                </div>
+              </div>
+
+              <div id="visTabPlate" class="hidden relative w-full h-72 sm:h-80 rounded-lg overflow-hidden border" style="background-color: var(--bg-surface); border-color: var(--border-subtle);">
+                <canvas id="plateCanvas" class="w-full h-full block"></canvas>
+                <div class="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded bg-black/60 backdrop-blur text-[11px] font-mono text-slate-300 border border-white/10">
+                  <span id="plateVolumeLabel">220 × 220 mm</span>
+                </div>
               </div>
             </div>
-
-            <!-- REAL-TIME THERMAL CONTROL & LIVE CHART (5 cols) -->
-            <div class="card p-5 xl:col-span-5 flex flex-col justify-between gap-4">
-              <div class="flex items-center justify-between">
-                <div>
-                  <h2 class="text-sm font-semibold">Thermal Telemetry</h2>
-                  <p class="text-xs" style="color: var(--text-muted);">Recent temperature readings</p>
-                </div>
-                <div class="flex items-center gap-3 text-[11px] font-mono">
-                  <span class="flex items-center gap-1.5"><span class="w-2.5 h-0.5 bg-amber-500 inline-block"></span>Hotend</span>
-                  <span class="flex items-center gap-1.5"><span class="w-2.5 h-0.5 bg-rose-400 inline-block"></span>Bed</span>
-                </div>
+          <div class="card monitor-thermal">
+              <div class="flex flex-wrap items-center justify-between gap-1">
+                <h2>Temperature</h2>
+                <span id="temperatureStatus" class="text-xs" style="color: var(--text-muted);" hidden></span>
               </div>
 
-              <!-- Thermal Canvas -->
               <div class="relative w-full h-40 rounded-lg overflow-hidden border" style="background-color: var(--bg-surface); border-color: var(--border-subtle);">
                 <canvas id="thermalCanvas" class="w-full h-full block"></canvas>
               </div>
 
-              <!-- Direct Target Inputs -->
               <div class="grid grid-cols-2 gap-3">
-                <!-- Hotend Control -->
                 <div class="surface p-3">
                   <div class="flex items-center justify-between mb-2">
                     <span class="text-xs font-medium flex items-center gap-1.5">
-                      <span class="w-2 h-2 rounded-full bg-amber-500"></span>Hotend
+                      <span class="trace-key hotend-key"></span>Hotend
                     </span>
                     <span id="dashHotendActual" class="font-mono font-bold text-sm tabular-nums text-amber-500">—</span>
                   </div>
@@ -326,11 +225,10 @@
                   </div>
                 </div>
 
-                <!-- Bed Control -->
                 <div class="surface p-3">
                   <div class="flex items-center justify-between mb-2">
                     <span class="text-xs font-medium flex items-center gap-1.5">
-                      <span class="w-2 h-2 rounded-full bg-rose-400"></span>Heated Bed
+                      <span class="trace-key bed-key"></span>Heated Bed
                     </span>
                     <span id="dashBedActual" class="font-mono font-bold text-sm tabular-nums text-rose-400">—</span>
                   </div>
@@ -342,7 +240,6 @@
                 </div>
               </div>
 
-              <!-- One-Click Material Presets -->
               <div class="grid grid-cols-4 gap-2">
                 <button onclick="applyTempPreset(200, 60, 'PLA')" class="surface-btn py-1.5 px-2 text-center">
                   <div class="text-xs font-semibold">PLA</div>
@@ -358,85 +255,14 @@
                 </button>
                 <button onclick="applyTempPreset(0, 0, 'Cooldown')" class="surface-btn py-1.5 px-2 text-center hover:border-cyan-500/40">
                   <div class="text-xs font-semibold text-cyan-400">Cool</div>
-                  <div class="text-[10px] font-mono" style="color: var(--text-muted);">0°/0°</div>
                 </button>
               </div>
             </div>
-          </div>
-
-          <!-- Bottom Row: 3D Toolpath & Build Plate Visualizer + Motion & Extruder Controls -->
-          <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
-
-            <!-- 3D TOOLPATH & BUILD PLATE VISUALIZER (6 cols) -->
-            <div class="card p-5 xl:col-span-6 flex flex-col gap-4">
+          <details class="card monitor-motion">
+            <summary>Motion and extrusion</summary>
+            <div class="motion-controls">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-1 p-1 rounded-lg" style="background-color: var(--bg-surface);">
-                  <button id="tabBtn3D" onclick="setVisualizerTab('3d')" class="px-3 py-1.5 rounded-md text-xs font-semibold bg-cyan-500/15 text-cyan-400 transition-colors">3D Toolpath</button>
-                  <button id="tabBtnPlate" onclick="setVisualizerTab('plate')" class="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors" style="color: var(--text-secondary);">2D Build Plate</button>
-                </div>
-                <div class="font-mono text-xs tabular-nums flex items-center gap-3" style="color: var(--text-secondary);">
-                  <span>X:<strong id="coordX" class="ml-1" style="color: var(--text-primary);">110.0</strong></span>
-                  <span>Y:<strong id="coordY" class="ml-1" style="color: var(--text-primary);">110.0</strong></span>
-                  <span>Z:<strong id="coordZ" class="ml-1" style="color: var(--text-primary);">22.40</strong></span>
-                </div>
-              </div>
 
-              <!-- Tab 0: Interactive 3D G-Code Toolpath Visualizer -->
-              <div id="visTab3D" class="flex flex-col gap-2.5">
-                <div class="relative w-full h-72 sm:h-80 rounded-lg overflow-hidden border" style="background-color: var(--bg-surface); border-color: var(--border-subtle);">
-                  <canvas id="view3d" class="w-full h-full block"></canvas>
-                  <!-- Top Camera Controls -->
-                  <div class="absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-                    <div class="flex items-center gap-1 pointer-events-auto">
-                      <button id="camIso" onclick="resetCamera3D('iso')" class="cam-btn active">Iso</button>
-                      <button id="camTop" onclick="resetCamera3D('top')" class="cam-btn">Top</button>
-                      <button id="camFront" onclick="resetCamera3D('front')" class="cam-btn">Front</button>
-                      <button id="camFit" onclick="fitModel3D()" class="cam-btn">Fit</button>
-                    </div>
-                    <div id="preview3dInfo" class="px-2 py-1 rounded text-[10px] font-mono border truncate max-w-[60%]" style="background-color: color-mix(in srgb, var(--bg-card) 88%, transparent); border-color: var(--border-subtle); color: var(--text-secondary);">
-                      No model loaded
-                    </div>
-                  </div>
-                  <!-- Right Zoom FABs -->
-                  <div class="absolute right-2.5 top-1/2 -translate-y-1/2 flex flex-col gap-1.5">
-                    <button onclick="zoom3D(1.22)" title="Zoom In" class="cam-btn w-7 h-7 flex items-center justify-center text-sm">+</button>
-                    <button onclick="zoom3D(0.82)" title="Zoom Out" class="cam-btn w-7 h-7 flex items-center justify-center text-sm">−</button>
-                  </div>
-                  <!-- Bottom Live Layer HUD -->
-                  <div class="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
-                    <span id="live3dLayerHud" class="px-2 py-0.5 rounded text-[10px] font-mono border tabular-nums" style="background-color: color-mix(in srgb, var(--bg-card) 88%, transparent); border-color: var(--border-subtle); color: var(--text-primary);">
-                      L 0 / 0
-                    </span>
-                    <span class="hidden sm:inline-block px-2 py-0.5 rounded text-[10px] font-mono border" style="background-color: color-mix(in srgb, var(--bg-card) 88%, transparent); border-color: var(--border-subtle); color: var(--text-muted);">
-                      Drag: Orbit • Pinch/Wheel: Zoom
-                    </span>
-                  </div>
-                </div>
-                <!-- Layer Scrubber Bar -->
-                <div class="surface px-3 py-2 flex items-center gap-3">
-                  <label class="flex items-center gap-1.5 text-xs font-mono cursor-pointer shrink-0 select-none" style="color: var(--text-secondary);">
-                    <input type="checkbox" id="followLive" checked onchange="onToggleFollow()" class="accent-current" />
-                    <span>Follow</span>
-                  </label>
-                  <input id="layerSlider" aria-label="Toolpath layer" type="range" disabled min="0" max="0" value="0" oninput="onScrubLayer(true)" class="flex-1" />
-                  <span id="layerZLabel" class="font-mono text-[11px] tabular-nums shrink-0 min-w-[74px] text-right" style="color: var(--text-muted);">Z 0.00 mm</span>
-                </div>
-              </div>
-
-              <!-- Tab 1: 2D Build Plate Canvas -->
-              <div id="visTabPlate" class="hidden relative w-full h-72 sm:h-80 rounded-lg overflow-hidden border" style="background-color: var(--bg-surface); border-color: var(--border-subtle);">
-                <canvas id="plateCanvas" class="w-full h-full block"></canvas>
-                <div class="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded bg-black/60 backdrop-blur text-[11px] font-mono text-slate-300 border border-white/10">
-                  <span id="plateVolumeLabel">220 × 220 mm</span> • Toolpath Live
-                </div>
-              </div>
-            </div>
-
-            <!-- MOTION, Z-OFFSET & EXTRUDER CONTROL CARD (6 cols) -->
-            <div class="card p-5 xl:col-span-6 flex flex-col justify-between gap-4">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 class="text-sm font-semibold">Motion, Z-Offset & Extruder</h2>
-                <!-- Step Selector -->
                 <div class="flex items-center gap-1 p-1 rounded-lg font-mono text-xs" style="background-color: var(--bg-surface);">
                   <button onclick="setJogStep(0.1)" data-step="0.1" class="step-btn px-2 py-1 rounded transition-colors">0.1</button>
                   <button onclick="setJogStep(1)" data-step="1" class="step-btn px-2 py-1 rounded transition-colors">1</button>
@@ -445,9 +271,7 @@
                 </div>
               </div>
 
-              <!-- XY + Z Jog Pad -->
               <div class="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
-                <!-- XY Pad -->
                 <div class="sm:col-span-5 flex flex-col items-center">
                   <div class="grid grid-cols-3 gap-1.5 w-36">
                     <div></div>
@@ -464,7 +288,6 @@
                   </div>
                 </div>
 
-                <!-- Z Pad & Homing -->
                 <div class="sm:col-span-7 grid grid-cols-2 gap-2">
                   <button onclick="jogAxis('Z', 1)" class="surface-btn py-2.5 font-mono text-xs font-semibold">Z+ (Up)</button>
                   <button onclick="homeAxes('ALL')" class="surface-btn py-2.5 font-mono text-xs font-semibold text-cyan-400">Home All</button>
@@ -475,7 +298,6 @@
                 </div>
               </div>
 
-              <!-- Live Z-Offset Baby-stepping & Linear Advance -->
               <div class="surface p-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div class="text-xs font-medium">Z-Offset Baby-Stepping</div>
@@ -493,7 +315,7 @@
               <div class="surface p-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div class="text-xs font-medium">Linear Advance K (M900)</div>
-                  <div class="text-[10px] font-mono" style="color: var(--text-muted);">Pressure advance factor (0.000 – 0.500)</div>
+
                 </div>
                 <div class="flex items-center gap-1.5 font-mono text-xs">
                   <input id="linearAdvanceInput" type="number" step="0.005" min="0" max="0.5" value="0.000" class="input-field w-20 h-7 px-2 text-center font-mono text-xs tabular-nums" />
@@ -501,9 +323,7 @@
                 </div>
               </div>
 
-              <!-- Extruder + Cooling Fan -->
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <!-- Extruder -->
                 <div class="surface p-3 space-y-2">
                   <div class="flex items-center justify-between">
                     <span class="text-xs font-medium">Extruder</span>
@@ -525,7 +345,6 @@
                   </div>
                 </div>
 
-                <!-- Part Cooling Fan -->
                 <div class="surface p-3 flex flex-col justify-between gap-2">
                   <div class="flex items-center justify-between text-xs">
                     <span class="font-medium">Part Cooling Fan</span>
@@ -540,37 +359,18 @@
                 </div>
               </div>
             </div>
-          </div>
+          </details>
         </section>
-
-        <!-- =================================================================
-             VIEW 2: PRINT QUEUE (CORE FOCUS)
-             ================================================================= -->
-        <section id="view-queue" class="hidden space-y-5">
-          <!-- Queue Summary Bar -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div class="card p-4">
-              <div class="text-xs" style="color: var(--text-muted);">Jobs Queued</div>
-              <div id="qStatCount" class="text-2xl font-bold font-mono tabular-nums mt-1">0</div>
-            </div>
-            <div class="card p-4">
-              <div class="text-xs" style="color: var(--text-muted);">Total Estimated Time</div>
-              <div id="qStatTime" class="text-2xl font-bold font-mono tabular-nums mt-1 text-cyan-400">—</div>
-            </div>
-            <div class="card p-4">
-              <div class="text-xs" style="color: var(--text-muted);">Total Filament Needed</div>
-              <div id="qStatFilament" class="text-2xl font-bold font-mono tabular-nums mt-1">0.0 g</div>
-            </div>
-            <div class="card p-4">
-              <div class="text-xs" style="color: var(--text-muted);">Queue Engine</div>
-              <div id="qStatStatus" class="text-lg font-bold font-mono mt-1.5 text-emerald-400">AUTO-ADVANCE</div>
-            </div>
-          </div>
+        <section id="view-queue" class="hidden studio-view">
+          <dl class="card queue-metrics">
+            <div><dt>Jobs</dt><dd id="qStatCount">0</dd></div>
+            <div><dt>Est. time</dt><dd id="qStatTime">—</dd></div>
+            <div><dt>Filament</dt><dd id="qStatFilament">0.0 g</dd></div>
+            <div><dt>Queue state</dt><dd id="qStatStatus">Ready</dd></div>
+          </dl>
 
           <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
-            <!-- Left: Interactive Queue List + Upload Zone (8 cols) -->
             <div class="xl:col-span-8 space-y-4">
-              <!-- Drag-and-Drop Upload Zone -->
               <div id="gcodeDropZone" role="button" tabindex="0" aria-label="Upload G-code files" class="drop-zone card p-5 border-dashed border-2 text-center transition-all cursor-pointer" style="border-color: var(--border-strong);" onclick="if (event.target.id !== 'gcodeFileInput') document.getElementById('gcodeFileInput').click()">
                 <input id="gcodeFileInput" type="file" accept=".gcode" multiple class="hidden" onchange="handleGcodeFiles(this.files)" />
                 <div class="flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -579,53 +379,50 @@
                       <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                     </div>
                     <div>
-                      <div class="text-sm font-semibold">Drop <span class="font-mono text-cyan-400">.gcode</span> files here to queue</div>
-                      <div class="text-xs" style="color: var(--text-muted);">Automatically parses estimated print time, filament usage, and target temperatures</div>
+                      <div class="text-sm font-semibold">Add G-code</div>
+                      <div class="text-xs" style="color: var(--text-muted);">Drop files or browse</div>
                     </div>
                   </div>
                   <button type="button" id="demoJobBtn" onclick="event.stopPropagation(); addDemoJobToQueue();" class="surface-btn px-3.5 py-2 text-xs font-semibold shrink-0 text-cyan-400">
-                    + Add Demo Job
+                    Add demo job
                   </button>
                 </div>
               </div>
 
-              <!-- Queue List Container -->
               <div class="card p-4 space-y-3">
                 <div class="flex items-center justify-between">
-                  <h2 class="text-sm font-semibold">Up Next in Queue <span class="text-xs font-normal ml-1" style="color: var(--text-muted);">(Drag to reorder)</span></h2>
-                  <button onclick="clearCompletedQueue()" class="text-xs font-medium hover:underline" style="color: var(--text-secondary);">Clear Completed</button>
+                  <h2 class="text-sm font-semibold">Upcoming</h2>
+                  <button onclick="clearCompletedQueue()" title="Clear completed print history" class="text-xs font-medium hover:underline" style="color: var(--text-secondary);">Clear completed history</button>
                 </div>
                 <div id="queueListContainer" class="space-y-2.5">
-                  <!-- Populated by JS -->
                 </div>
               </div>
             </div>
 
-            <!-- Right: Queue Automation Controls Card (4 cols) -->
             <div class="xl:col-span-4 space-y-4">
               <div class="card p-5 space-y-4">
-                <h2 class="text-sm font-semibold">Queue Automation & Safety</h2>
+                <h2 class="text-sm font-semibold">Queue behavior</h2>
 
                 <div class="space-y-3.5">
                   <div class="flex items-center justify-between gap-3">
                     <div>
-                      <div class="text-xs font-medium">Auto-Start Next Job</div>
-                      <div class="text-[11px]" style="color: var(--text-muted);">Automatically advance queue when current job ends</div>
+                      <div class="text-xs font-medium">Start on upload</div>
+                      <div class="text-[11px]" style="color: var(--text-muted);">Start the queue after an upload when the printer is idle.</div>
                     </div>
                     <button id="toggleAutoStart" type="button" role="switch" aria-label="Start after upload" aria-checked="false" class="toggle-switch" data-checked="true" onclick="toggleQueueSetting('autoStart')"></button>
                   </div>
 
                   <div class="flex items-center justify-between gap-3 pt-3 border-t" style="border-color: var(--border-subtle);">
                     <div>
-                      <div class="text-xs font-medium">Require "Bed Cleared" Gate</div>
-                      <div class="text-[11px]" style="color: var(--text-muted);">Pause between prints until user confirms plate is clear</div>
+                      <div class="text-xs font-medium">Confirm bed is clear</div>
+                      <div class="text-[11px]" style="color: var(--text-muted);">Wait for confirmation between prints.</div>
                     </div>
                     <button id="toggleBedClear" type="button" role="switch" aria-label="Require manual bed clearing" aria-checked="false" class="toggle-switch" data-checked="true" onclick="toggleQueueSetting('requireBedClear')"></button>
                   </div>
 
                   <div class="flex items-center justify-between gap-3 pt-3 border-t" style="border-color: var(--border-subtle);">
                     <div>
-                      <div class="text-xs font-medium">Cooldown Bed Before Prompt</div>
+                      <div class="text-xs font-medium">Cool before bed-clear prompt</div>
                       <div class="text-[11px]" style="color: var(--text-muted);">Wait for the cooling threshold before presenting the bed</div>
                     </div>
                     <button id="toggleCooldown" type="button" role="switch" aria-label="Cool before manual clearing" aria-checked="false" class="toggle-switch" data-checked="true" onclick="toggleQueueSetting('cooldownBeforeNext')"></button>
@@ -668,18 +465,13 @@
           </div>
         </section>
 
-        <!-- =================================================================
-             VIEW 3: FILE LIBRARY
-             ================================================================= -->
-        <section id="view-files" class="hidden space-y-5">
+        <section id="view-files" class="hidden studio-view">
           <div class="card p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <!-- Search -->
             <div class="relative flex-1 max-w-md">
               <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2" style="color: var(--text-muted);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               <input id="fileSearchInput" aria-label="Search G-code files" type="text" placeholder="Search G-code files..." oninput="renderFileLibrary()" class="input-field w-full pl-9 pr-3 py-2 text-xs" />
             </div>
 
-            <!-- Material Filters + View Mode -->
             <div class="flex flex-wrap items-center gap-2">
               <div id="materialFilterPills" class="flex items-center gap-1 p-1 rounded-lg text-xs font-mono" style="background-color: var(--bg-surface);">
                 <button onclick="setFileFilter('ALL')" data-mat="ALL" class="mat-pill px-2.5 py-1 rounded bg-cyan-500/20 text-cyan-400 font-semibold">ALL</button>
@@ -700,46 +492,37 @@
           </div>
 
           <div id="fileLibraryContainer" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            <!-- Populated by JS -->
           </div>
         </section>
 
-        <!-- =================================================================
-             VIEW 4: CONSOLE & MACROS
-             ================================================================= -->
-        <section id="view-console" class="hidden grid grid-cols-1 xl:grid-cols-12 gap-5">
-          <!-- Terminal (8 cols) -->
+        <section id="view-console" class="hidden studio-view grid grid-cols-1 xl:grid-cols-12 gap-5">
           <div class="card p-4 xl:col-span-8 flex flex-col h-[540px]">
             <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b" style="border-color: var(--border-subtle);">
               <div class="flex items-center gap-2">
-                <h2 class="text-sm font-semibold">G-Code Terminal</h2>
+                <h2 class="text-sm font-semibold">Terminal</h2>
                 <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400">SERIAL / WS</span>
               </div>
               <div class="flex items-center gap-3 text-xs">
                 <label class="flex items-center gap-2 cursor-pointer select-none" style="color: var(--text-secondary);">
                   <input id="filterTempPoll" type="checkbox" onchange="renderConsole()" class="accent-cyan-500" />
-                  <span>Hide M105 polling</span>
+                  <span>Hide temp polls</span>
                 </label>
                 <button onclick="clearConsole()" class="surface-btn px-2.5 py-1 text-xs">Clear</button>
               </div>
             </div>
 
-            <!-- Output Log -->
             <div id="consoleOutput" class="flex-1 overflow-y-auto p-3 rounded-lg font-mono text-xs space-y-1 tabular-nums" style="background-color: var(--terminal-bg); color: #CBD5E1;">
-              <!-- Populated by JS -->
             </div>
 
-            <!-- Command Input -->
             <form onsubmit="handleConsoleSubmit(event)" class="mt-3 flex gap-2">
               <input id="consoleInput" aria-label="G-code command" maxlength="80" type="text" placeholder="Enter G-code (e.g. G28, M104 S200, M106 S255)..." autocomplete="off" onkeydown="handleConsoleKeydown(event)" class="input-field flex-1 px-3 py-2 font-mono text-xs uppercase" />
               <button type="submit" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold font-mono">SEND</button>
             </form>
           </div>
 
-          <!-- Macros Grid (4 cols) -->
           <div class="card p-4 xl:col-span-4 space-y-3">
-            <h2 class="text-sm font-semibold">Quick Macros</h2>
-            <p class="text-xs" style="color: var(--text-muted);">One-click G-code routines executed directly on the controller.</p>
+            <h2 class="text-sm font-semibold">Macros</h2>
+
             <div class="grid grid-cols-2 gap-2.5 pt-1">
               <button onclick="runMacro('Home All', 'G28')" class="surface-btn p-3 text-left">
                 <div class="text-xs font-semibold">Home All</div>
@@ -777,16 +560,12 @@
           </div>
         </section>
 
-        <!-- =================================================================
-             VIEW 7: CALIBRATION (BED MESH + PAPER TEST + MAINTENANCE)
-             ================================================================= -->
-        <section id="view-calibration" class="hidden space-y-5">
+        <section id="view-calibration" class="hidden studio-view">
           <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
-            <!-- 5x5 Bed Leveling Mesh Heatmap (7 cols) -->
             <div class="card p-5 xl:col-span-7 space-y-4">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 class="text-sm font-semibold">Bed Leveling Mesh (M420 V)</h2>
+                  <h2 class="text-sm font-semibold">Bed mesh</h2>
                   <p id="meshStats" class="text-xs font-mono mt-0.5" style="color: var(--text-muted);">No mesh loaded — connect printer or click Refresh Mesh</p>
                 </div>
                 <div class="flex items-center gap-2">
@@ -807,12 +586,11 @@
               </div>
             </div>
 
-            <!-- Guided Paper-Test Z-Offset Wizard + Maintenance Macros (5 cols) -->
             <div class="xl:col-span-5 space-y-5">
               <div class="card p-5 space-y-4">
                 <div class="flex items-center justify-between">
                   <div>
-                    <h2 class="text-sm font-semibold">Paper-Test Z-Offset Wizard</h2>
+                    <h2 class="text-sm font-semibold">Paper test</h2>
                     <p class="text-xs mt-0.5" style="color: var(--text-muted);">Heats 60°/120°C, homes with M420 S1, parks center Z=0.</p>
                   </div>
                   <div class="text-right font-mono">
@@ -838,7 +616,7 @@
               </div>
 
               <div class="card p-5 space-y-3">
-                <h2 class="text-sm font-semibold">Maintenance &amp; Filament Macros</h2>
+                <h2 class="text-sm font-semibold">Maintenance</h2>
                 <div class="grid grid-cols-2 gap-2.5">
                   <button onclick="filamentAction('load')" class="surface-btn p-3 text-left">
                     <div class="text-xs font-semibold">Load PLA</div>
@@ -862,34 +640,10 @@
           </div>
         </section>
 
-        <!-- =================================================================
-             VIEW 5: HISTORY & ANALYTICS
-             ================================================================= -->
-        <section id="view-history" class="hidden space-y-5">
-          <!-- KPI Cards -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div class="card p-4">
-              <div class="text-xs" style="color: var(--text-muted);">Total Print Time</div>
-              <div id="histTotalTime" class="text-2xl font-bold font-mono tabular-nums mt-1">142h 18m</div>
-            </div>
-            <div class="card p-4">
-              <div class="text-xs" style="color: var(--text-muted);">Success Rate</div>
-              <div id="histSuccessRate" class="text-2xl font-bold font-mono tabular-nums mt-1 text-emerald-400">92.4%</div>
-            </div>
-            <div class="card p-4">
-              <div class="text-xs" style="color: var(--text-muted);">Filament Consumed</div>
-              <div id="histFilamentKg" class="text-2xl font-bold font-mono tabular-nums mt-1 text-cyan-400">4.82 kg</div>
-            </div>
-            <div class="card p-4">
-              <div class="text-xs" style="color: var(--text-muted);">Completed Jobs</div>
-              <div id="histCompletedJobs" class="text-2xl font-bold font-mono tabular-nums mt-1">48</div>
-            </div>
-          </div>
-
-          <!-- Filterable History Table -->
+        <section id="view-history" class="hidden studio-view">
           <div class="card p-5 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
-              <h2 class="text-sm font-semibold">Print Job History</h2>
+              <h2 class="text-sm font-semibold">Prints</h2>
               <div class="flex items-center gap-1 p-1 rounded-lg text-xs font-mono" style="background-color: var(--bg-surface);">
                 <button onclick="setHistoryFilter('ALL')" data-hfilter="ALL" class="hfilter-btn px-2.5 py-1 rounded bg-cyan-500/20 text-cyan-400 font-semibold">ALL</button>
                 <button onclick="setHistoryFilter('Completed')" data-hfilter="Completed" class="hfilter-btn px-2.5 py-1 rounded">Completed</button>
@@ -899,8 +653,8 @@
             </div>
 
             <div class="overflow-x-auto">
-              <table class="w-full text-left border-collapse text-xs">
-                <thead>
+              <table class="w-full text-left border-collapse text-xs history-table" role="table">
+                <thead role="rowgroup">
                   <tr class="border-b font-mono uppercase text-[11px]" style="border-color: var(--border-subtle); color: var(--text-muted);">
                     <th class="py-2.5 px-3">Status</th>
                     <th class="py-2.5 px-3">Filename</th>
@@ -911,24 +665,19 @@
                     <th class="py-2.5 px-3 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody id="historyTableBody" class="divide-y font-mono tabular-nums" style="border-color: var(--border-subtle);">
-                  <!-- Populated by JS -->
+                <tbody id="historyTableBody" role="rowgroup" class="divide-y font-mono tabular-nums" style="border-color: var(--border-subtle);">
                 </tbody>
               </table>
             </div>
           </div>
         </section>
 
-        <!-- =================================================================
-             VIEW 6: SETTINGS & GENERIC BACKEND ADAPTER
-             ================================================================= -->
-        <section id="view-settings" class="hidden space-y-5">
+        <section id="view-settings" class="hidden studio-view">
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <!-- Backend API Adapter -->
             <div class="card p-5 space-y-4">
               <div class="flex items-center justify-between">
                 <div>
-                  <h2 class="text-sm font-semibold">Backend API & Transport</h2>
+                  <h2 class="text-sm font-semibold">Connection</h2>
                   <p class="text-xs" style="color: var(--text-muted);">Configure this Marlin studio and its serial connection</p>
                 </div>
                 <div class="flex items-center gap-2">
@@ -967,10 +716,9 @@
               </div>
             </div>
 
-            <!-- Printer Hardware Profile -->
             <div class="card p-5 space-y-4">
               <div>
-                <h2 class="text-sm font-semibold">Printer Hardware Profile</h2>
+                <h2 class="text-sm font-semibold">Printer</h2>
                 <p class="text-xs" style="color: var(--text-muted);">Build preview dimensions and dashboard temperature limits</p>
               </div>
 
@@ -1012,48 +760,22 @@
             </div>
           </div>
         </section>
-
       </main>
     </div>
   </div>
 
-  <!-- =========================================================================
-       MOBILE BOTTOM NAVIGATION BAR
-       ========================================================================= -->
-  <nav class="lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t px-2 py-1.5 flex items-center justify-around backdrop-blur-md" style="background-color: color-mix(in srgb, var(--bg-card) 94%, transparent); border-color: var(--border-subtle);">
-    <button onclick="switchView('dashboard')" data-mnav="dashboard" class="mnav-item flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg text-cyan-400">
-      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
-      <span class="text-[10px]">Dash</span>
-    </button>
-    <button onclick="switchView('queue')" data-mnav="queue" class="mnav-item flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg" style="color: var(--text-secondary);">
-      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-      <span class="text-[10px]">Queue</span>
-    </button>
-    <button onclick="switchView('files')" data-mnav="files" class="mnav-item flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg" style="color: var(--text-secondary);">
-      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-      <span class="text-[10px]">Files</span>
-    </button>
-    <button onclick="switchView('console')" data-mnav="console" class="mnav-item flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg" style="color: var(--text-secondary);">
-      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-      <span class="text-[10px]">Console</span>
-    </button>
-    <button onclick="switchView('calibration')" data-mnav="calibration" class="mnav-item flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg" style="color: var(--text-secondary);">
-      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
-      <span class="text-[10px]">Calib</span>
-    </button>
-    <button onclick="switchView('history')" data-mnav="history" class="mnav-item flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg" style="color: var(--text-secondary);">
-      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-      <span class="text-[10px]">History</span>
-    </button>
-    <button onclick="switchView('settings')" data-mnav="settings" class="mnav-item flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg" style="color: var(--text-secondary);">
-      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-      <span class="text-[10px]">Settings</span>
-    </button>
+  <nav class="phone-nav" aria-label="Workspace">
+    <button type="button" class="mnav-item" data-mnav="dashboard" onclick="switchView('dashboard')"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg><span>Monitor</span></button>
+<button type="button" class="mnav-item" data-mnav="queue" onclick="switchView('queue')"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><span>Queue</span></button>
+<button type="button" class="mnav-item" data-mnav="files" onclick="switchView('files')"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span>Files</span></button>
+<button type="button" class="mnav-item" data-mnav="calibration" onclick="switchView('calibration')"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg><span>Calibration</span></button>
+    <details id="phoneMore" class="phone-more">
+      <summary aria-label="More views"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg><span>More</span></summary>
+      <div class="phone-menu"><button type="button" class="mnav-item" data-mnav="console" onclick="switchView('console')"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span>Console</span></button>
+<button type="button" class="mnav-item" data-mnav="history" onclick="switchView('history')"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg><span>History</span></button>
+<button type="button" class="mnav-item" data-mnav="settings" onclick="switchView('settings')"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span></button></div>
+    </details>
   </nav>
-
-  <!-- =========================================================================
-       CONFIRMATION MODAL (Replaces alert/confirm)
-       ========================================================================= -->
   <div id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalMessage" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm">
     <div class="card max-w-md w-full p-5 space-y-4">
       <div class="flex items-start gap-3">
@@ -1072,13 +794,7 @@
     </div>
   </div>
 
-  <!-- =========================================================================
-       TOAST NOTIFICATION STACK
-       ========================================================================= -->
   <div id="toastContainer" role="status" aria-live="polite" class="fixed bottom-20 lg:bottom-5 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"></div>
 
-  <!-- =========================================================================
-       APPLICATION LOGIC & SIMULATION ENGINE
-       ========================================================================= -->
 </body>
 </html>
