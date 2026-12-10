@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Sequence
 
 _REPEAT_TOKEN_RE = re.compile(r"^[xX*](\d+)$")
+_PAREN_COMMENT_RE = re.compile(r"\([^()]*\)")
 _INLINE_REPEAT_RE = re.compile(r"^(.+?)(?::(\d+)|\*(\d+))$")
 
 
@@ -22,9 +25,7 @@ class GcodeAnalysis:
 
 def strip_gcode_line(raw_line: str) -> str:
     """Remove Marlin comments (`;...`) and surrounding whitespace."""
-    if ";" in raw_line:
-        raw_line = raw_line.split(";", 1)[0]
-    return raw_line.strip()
+    return _PAREN_COMMENT_RE.sub("", raw_line).partition(";")[0].strip().lstrip("\ufeff").strip()
 
 
 def iter_gcode_commands(path: Path) -> Iterator[str]:
@@ -39,26 +40,18 @@ def iter_gcode_commands(path: Path) -> Iterator[str]:
 def analyze_gcode(path: Path) -> GcodeAnalysis:
     """Inspect a G-code file for G28 homing and trailing M84/M18 motor disable."""
     total = 0
-    has_g28 = False
-    tail: list[str] = []
-
+    homes_before_motion = False
+    seen_motion = False
+    tail: deque[str] = deque(maxlen=10)
     for cmd in iter_gcode_commands(path):
         total += 1
-        upper = cmd.upper()
-        # Check command word (first whitespace-separated token)
-        word = upper.split(None, 1)[0]
-        if word == "G28":
-            has_g28 = True
+        word = validate_command(cmd)
+        if word == "G28" and not seen_motion and not cmd[len(word):].strip():
+            homes_before_motion = True
+        if word in {"G0", "G1", "G2", "G3", "G5"}:
+            seen_motion = True
         tail.append(word)
-        if len(tail) > 10:
-            tail.pop(0)
-
-    ends_with_m84 = any(w in ("M84", "M18") for w in tail)
-    return GcodeAnalysis(
-        total_commands=total,
-        has_g28=has_g28,
-        ends_with_m84=ends_with_m84,
-    )
+    return GcodeAnalysis(total, homes_before_motion, any(word in {"M84", "M18"} for word in tail))
 
 
 def parse_queue_args(tokens: Sequence[str]) -> list[tuple[Path, int]]:
@@ -101,140 +94,104 @@ def parse_queue_args(tokens: Sequence[str]) -> list[tuple[Path, int]]:
     return items
 
 
-_PARAM_RE = re.compile(r"([XYZE])(-?(?:\d+\.?\d*|\.\d+))", re.IGNORECASE)
+_COMMAND_RE = re.compile(r"^([GMT])\s*(\d+)(\.\d+)?", re.IGNORECASE | re.ASCII)
+_PARAM_RE = re.compile(r"([XYZE])\s*([+-]?(?:\d+\.?\d*|\.\d+))", re.IGNORECASE | re.ASCII)
+
+
+def validate_command(command: str) -> str:
+    word = command_word(command)
+    if not word or word in {"M110", "M112", "M999"} or any(char in command for char in "\n\r*\0"):
+        raise ValueError(f"Invalid or reserved G-code command: {command[:100]!r}")
+    # Stock Marlin commonly keeps 96 bytes per command, including framing.
+    if not command.isascii() or len(command) > 80:
+        raise ValueError("G-code command must be ASCII and at most 80 characters.")
+    return word
+
+
+def command_word(command: str) -> str:
+    match = _COMMAND_RE.match(command)
+    return f"{match[1].upper()}{int(match[2])}{match[3] or ''}" if match else ""
+
+
+@dataclass
+class MotionState:
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    e: float = 0.0
+    relative: bool = False
+    relative_e: bool = False
+    scale: float = 1.0
+
+    def apply(self, command: str) -> bool:
+        word = command_word(command)
+        if word in {"G20", "G21"}:
+            self.scale = 25.4 if word == "G20" else 1.0
+        if word in {"G90", "G91"}:
+            self.relative = self.relative_e = word == "G91"
+        if word in {"M82", "M83"}:
+            self.relative_e = word == "M83"
+        if word not in {"G0", "G1", "G2", "G3", "G5", "G92"}:
+            return False
+        for axis, value in _PARAM_RE.findall(command):
+            name = axis.lower()
+            position = float(value) * self.scale
+            relative = self.relative_e if name == "e" else self.relative
+            if relative and word != "G92":
+                position += getattr(self, name)
+            if not math.isfinite(position):
+                raise ValueError(f"Nonfinite G-code coordinate: {value}")
+            setattr(self, name, position)
+        return True
 
 
 def parse_gcode_preview(path: Path, max_total_segments: int = 45000) -> dict:
-    """Parse a G-code file into layer-indexed 3D extrusion segments for web preview."""
-    abs_xyz = True
-    abs_e = False
-    x = y = z = e_abs = 0.0
-
-    # Group extruded segments by quantized Z height so start-gcode Z-lifts don't corrupt layers
-    layer_map: dict[float, list[float]] = {}
-    layer_cmd_end: dict[float, int] = {}
-    cmd_idx = 0
-    total_e = 0.0
-    total_segs = 0
-
-    min_x = min_y = min_z = float("inf")
-    max_x = max_y = max_z = float("-inf")
-
-    with path.open("r", encoding="utf-8", errors="replace") as f:
-        for raw in f:
-            cmd = strip_gcode_line(raw)
-            if not cmd:
-                continue
-            cmd_idx += 1
-            parts = cmd.split(None, 1)
-            word = parts[0].upper()
-
-            if word == "G90":
-                abs_xyz = True
-                continue
-            if word == "G91":
-                abs_xyz = False
-                continue
-            if word == "M82":
-                abs_e = True
-                continue
-            if word == "M83":
-                abs_e = False
-                continue
-            if word == "G92":
-                if len(parts) > 1:
-                    for axis, val_s in _PARAM_RE.findall(parts[1]):
-                        val = float(val_s)
-                        ax = axis.upper()
-                        if ax == "X":
-                            x = val
-                        elif ax == "Y":
-                            y = val
-                        elif ax == "Z":
-                            z = val
-                        elif ax == "E":
-                            e_abs = val
-                continue
-
-            if word not in ("G0", "G1"):
-                continue
-
-            nx, ny, nz = x, y, z
-            de = 0.0
-            has_xy = False
-            if len(parts) > 1:
-                for axis, val_s in _PARAM_RE.findall(parts[1]):
-                    val = float(val_s)
-                    ax = axis.upper()
-                    if ax == "X":
-                        nx = val if abs_xyz else x + val
-                        has_xy = True
-                    elif ax == "Y":
-                        ny = val if abs_xyz else y + val
-                        has_xy = True
-                    elif ax == "Z":
-                        nz = val if abs_xyz else z + val
-                    elif ax == "E":
-                        if abs_e:
-                            de = val - e_abs
-                            e_abs = val
-                        else:
-                            de = val
-
-            if de > 0 and has_xy and 0.0 < nz <= 250.0:
-                total_e += de
-                # Skip the front purge line (Y <= 6.5 on first few commands) from model bounds
-                is_purge = cmd_idx < 60 and y <= 6.5 and ny <= 6.5
-                if not is_purge:
-                    lz = round(nz, 2)
-                    segs = layer_map.setdefault(lz, [])
-                    segs.extend((round(x, 2), round(y, 2), round(nx, 2), round(ny, 2)))
-                    layer_cmd_end[lz] = cmd_idx
-                    total_segs += 1
-                    min_x = min(min_x, x, nx)
-                    max_x = max(max_x, x, nx)
-                    min_y = min(min_y, y, ny)
-                    max_y = max(max_y, y, ny)
-                    min_z = min(min_z, nz)
-                    max_z = max(max_z, nz)
-
-            x, y, z = nx, ny, nz
-
-    sorted_zs = sorted(layer_map.keys())
-    stride = max(1, total_segs // max_total_segments) if total_segs > max_total_segments else 1
-
-    layers: list[dict] = []
-    for lz in sorted_zs:
-        segs = layer_map[lz]
-        if stride > 1:
-            decimated: list[float] = []
-            for i in range(0, len(segs), 4 * stride):
-                decimated.extend(segs[i : i + 4])
-            segs = decimated
-        layers.append(
-            {
-                "z": lz,
-                "cmd_end": layer_cmd_end[lz],
-                "segments": segs,
-            }
-        )
-
-    if not layers:
-        min_x = min_y = min_z = 0.0
-        max_x = max_y = max_z = 0.0
-
+    """Summarize extruding moves and sample at most max_total_segments for display."""
+    if max_total_segments < 1:
+        raise ValueError("Preview segment limit must be positive.")
+    motion = MotionState()
+    layers: dict[float, dict] = {}
+    total_commands = total_segments = 0
+    stride = 1
+    filament = 0.0
+    bounds = {
+        f"{kind}_{axis}": value
+        for kind, value in (("min", math.inf), ("max", -math.inf))
+        for axis in "xyz"
+    }
+    for total_commands, command in enumerate(iter_gcode_commands(path), 1):
+        x, y, e = motion.x, motion.y, motion.e
+        word = validate_command(command)
+        motion.apply(command)
+        if word not in {"G0", "G1", "G2", "G3", "G5"}:
+            continue
+        extruded = motion.e - e
+        if extruded <= 0 or (motion.x, motion.y) == (x, y):
+            continue
+        filament += extruded
+        if not 0 < motion.z <= 250 or (total_commands < 60 and max(y, motion.y) <= 6.5):
+            continue
+        z = round(motion.z, 2)
+        layer = layers.setdefault(z, {"z": z, "segments": [], "cmd_end": 0})
+        layer["cmd_end"] = total_commands
+        for axis, start, end in (("x", x, motion.x), ("y", y, motion.y), ("z", z, z)):
+            bounds[f"min_{axis}"] = min(bounds[f"min_{axis}"], start, end)
+            bounds[f"max_{axis}"] = max(bounds[f"max_{axis}"], start, end)
+        total_segments += 1
+        # Keep a uniform sample without storing all extruding moves.
+        if total_segments // stride > max_total_segments:
+            stride *= 2
+            for entry in layers.values():
+                entry["segments"] = [segment for segment in entry["segments"] if segment[0] % stride == 0]
+        if total_segments % stride == 0:
+            layer["segments"].append((total_segments, tuple(round(v, 2) for v in (x, y, motion.x, motion.y))))
+    for layer in layers.values():
+        layer["segments"] = [value for _, segment in layer["segments"] for value in segment]
     return {
         "filename": path.name,
-        "total_commands": cmd_idx,
+        "total_commands": total_commands,
         "total_layers": len(layers),
-        "estimated_filament_mm": round(total_e, 1),
-        "bounds": {
-            "min_x": round(min_x, 2),
-            "max_x": round(max_x, 2),
-            "min_y": round(min_y, 2),
-            "max_y": round(max_y, 2),
-            "min_z": round(min_z, 2),
-            "max_z": round(max_z, 2),
-        },
-        "layers": layers,
+        "estimated_filament_mm": round(filament, 1),
+        "bounds": {key: round(value, 2) if layers else 0.0 for key, value in bounds.items()},
+        "layers": [layers[z] for z in sorted(layers)],
     }

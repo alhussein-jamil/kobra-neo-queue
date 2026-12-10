@@ -11,6 +11,9 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
 ]
 
+[dependency-groups]
+dev = ["httpx2>=2", "pytest>=8"]
+
 [project.scripts]
 kobra-queue = "kobra_queue.cli:main"
 

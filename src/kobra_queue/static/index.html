@@ -3,354 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ForgeQueue — Universal 3D Printer & Queue Controller</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: ['attribute', '[data-theme="dark"]'],
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-          },
-          colors: {
-            obsidian: '#090B10',
-            surface: '#11151D',
-            surface2: '#171C26',
-            emerald: { 500: '#10B981' },
-            cyan: { 500: '#06B6D4' },
-            amber: { 500: '#F59E0B' },
-            rose: { 400: '#FB7185' },
-            red: { 500: '#EF4444' },
-          }
-        }
-      }
-    };
-  </script>
-  <style>
-    /* =========================================================================
-       PURE MONOCHROME BLACK & WHITE THEME (Follows System by Default)
-       ========================================================================= */
-    :root, [data-theme="dark"] {
-      --bg-canvas: #000000;
-      --bg-card: #0a0a0a;
-      --bg-surface: #121212;
-      --bg-surface-hover: #1c1c1c;
-      --border-subtle: #1f1f1f;
-      --border-strong: #363636;
-      --text-primary: #ffffff;
-      --text-secondary: #a3a3a3;
-      --text-muted: #737373;
-      --accent: #ffffff;
-      --accent-contrast: #000000;
-      --accent-soft: rgba(255, 255, 255, 0.1);
-      --accent-border: rgba(255, 255, 255, 0.25);
-      --grid-line: rgba(255, 255, 255, 0.07);
-      --grid-major: rgba(255, 255, 255, 0.22);
-      --terminal-bg: #000000;
-      --shadow-card: none;
-    }
-
-    [data-theme="light"] {
-      --bg-canvas: #ffffff;
-      --bg-card: #ffffff;
-      --bg-surface: #f5f5f5;
-      --bg-surface-hover: #e8e8e8;
-      --border-subtle: #e5e5e5;
-      --border-strong: #bdbdbd;
-      --text-primary: #000000;
-      --text-secondary: #4a4a4a;
-      --text-muted: #737373;
-      --accent: #000000;
-      --accent-contrast: #ffffff;
-      --accent-soft: rgba(0, 0, 0, 0.08);
-      --accent-border: rgba(0, 0, 0, 0.22);
-      --grid-line: rgba(0, 0, 0, 0.07);
-      --grid-major: rgba(0, 0, 0, 0.22);
-      --terminal-bg: #f8f8f8;
-      --shadow-card: none;
-    }
-
-    * {
-      box-sizing: border-box;
-    }
-
-    body {
-      background-color: var(--bg-canvas);
-      color: var(--text-primary);
-      font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      margin: 0;
-      padding: 0;
-      -webkit-font-smoothing: antialiased;
-      transition: background-color 0.2s ease, color 0.2s ease;
-      overflow-x: hidden;
-    }
-
-    .tabular-nums {
-      font-variant-numeric: tabular-nums;
-    }
-
-    .card {
-      background-color: var(--bg-card);
-      border: 1px solid var(--border-subtle);
-      box-shadow: var(--shadow-card);
-      border-radius: 12px;
-      transition: background-color 0.2s ease, border-color 0.2s ease;
-    }
-
-    .surface {
-      background-color: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      border-radius: 8px;
-    }
-
-    .surface-btn {
-      background-color: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      color: var(--text-primary);
-      border-radius: 8px;
-      transition: all 0.15s ease;
-    }
-
-    .surface-btn:hover:not(:disabled) {
-      background-color: var(--bg-surface-hover);
-      border-color: var(--border-strong);
-    }
-
-    .surface-btn:active:not(:disabled) {
-      transform: translateY(1px);
-    }
-
-    .surface-btn:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-
-    .input-field {
-      background-color: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      color: var(--text-primary);
-      border-radius: 8px;
-      transition: border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-
-    .input-field:focus {
-      outline: none;
-      border-color: var(--accent);
-      box-shadow: 0 0 0 2px var(--accent-soft);
-    }
-
-    /* Custom Precision Range Sliders */
-    input[type="range"] {
-      -webkit-appearance: none;
-      appearance: none;
-      width: 100%;
-      height: 5px;
-      border-radius: 999px;
-      background: var(--bg-surface-hover);
-      border: 1px solid var(--border-subtle);
-      outline: none;
-    }
-
-    input[type="range"]::-webkit-slider-thumb {
-      -webkit-appearance: none;
-      appearance: none;
-      width: 15px;
-      height: 15px;
-      border-radius: 50%;
-      background: var(--accent);
-      border: 2px solid var(--bg-card);
-      cursor: pointer;
-      box-shadow: 0 0 0 1px var(--border-strong);
-      transition: transform 0.12s ease;
-    }
-
-    input[type="range"]::-webkit-slider-thumb:hover {
-      transform: scale(1.15);
-    }
-
-    /* Custom Toggle Switch */
-    .toggle-switch {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      width: 40px;
-      height: 22px;
-      border-radius: 999px;
-      background-color: var(--bg-surface-hover);
-      border: 1px solid var(--border-strong);
-      cursor: pointer;
-      transition: background-color 0.2s ease, border-color 0.2s ease;
-      flex-shrink: 0;
-    }
-
-    .toggle-switch[data-checked="true"] {
-      background-color: var(--accent);
-      border-color: var(--accent);
-    }
-
-    .toggle-switch::after {
-      content: '';
-      position: absolute;
-      left: 2px;
-      width: 16px;
-      height: 16px;
-      border-radius: 50%;
-      background-color: var(--text-primary);
-      transition: transform 0.2s ease, background-color 0.2s ease;
-    }
-
-    .toggle-switch[data-checked="true"]::after {
-      background-color: var(--accent-contrast);
-      transform: translateX(18px);
-    }
-
-    /* Scrollbars */
-    ::-webkit-scrollbar {
-      width: 6px;
-      height: 6px;
-    }
-    ::-webkit-scrollbar-track {
-      background: transparent;
-    }
-    ::-webkit-scrollbar-thumb {
-      background: var(--border-strong);
-      border-radius: 999px;
-    }
-
-    /* Sidebar transitions */
-    .sidebar {
-      width: 240px;
-      transition: width 0.2s ease;
-    }
-    .sidebar.collapsed {
-      width: 72px;
-    }
-    .sidebar.collapsed .nav-label,
-    .sidebar.collapsed .brand-text,
-    .sidebar.collapsed .sidebar-footer-text {
-      display: none;
-    }
-    .sidebar.collapsed .nav-item {
-      justify-content: center;
-      padding-left: 0;
-      padding-right: 0;
-    }
-
-    /* Drag-and-drop highlight */
-    .queue-item.dragging {
-      opacity: 0.45;
-      border-style: dashed;
-      border-color: #06B6D4;
-    }
-    .queue-item.drag-over {
-      border-top: 2px solid #06B6D4;
-    }
-    .drop-zone.drag-active {
-      border-color: #06B6D4;
-      background-color: rgba(6, 182, 212, 0.08);
-    }
-
-    /* Subtle pulse for status dot */
-    @keyframes pulse-ring {
-      0% { transform: scale(0.95); opacity: 0.85; }
-      70% { transform: scale(1.6); opacity: 0; }
-      100% { transform: scale(1.6); opacity: 0; }
-    }
-    .pulse-dot {
-      position: relative;
-    }
-    .pulse-dot::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      border-radius: 999px;
-      background: inherit;
-      animation: pulse-ring 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
-    }
-
-    .nav-item.active {
-      background-color: var(--accent) !important;
-      color: var(--accent-contrast) !important;
-      border-color: var(--accent) !important;
-    }
-
-    /* Monochrome overrides for colored utility accents (keep E-STOP red for safety) */
-    .text-cyan-400, .text-emerald-400, .text-amber-400, .text-amber-500, .text-rose-400 {
-      color: var(--text-primary) !important;
-    }
-    .bg-cyan-500\/15, .bg-cyan-500\/20, .bg-emerald-500\/15, .bg-amber-500\/15, .bg-amber-500\/20 {
-      background-color: var(--accent-soft) !important;
-    }
-    .bg-emerald-600, .bg-cyan-600 {
-      background-color: var(--accent) !important;
-      color: var(--accent-contrast) !important;
-    }
-    .bg-emerald-600:hover, .bg-cyan-600:hover {
-      opacity: 0.88;
-    }
-    .bg-emerald-500, .bg-amber-500, .bg-rose-400 {
-      background-color: var(--accent) !important;
-    }
-    .border-cyan-500\/30, .border-cyan-500\/40, .border-emerald-500\/30, .border-amber-500\/40 {
-      border-color: var(--accent-border) !important;
-    }
-    #progressRingCircle {
-      stroke: var(--accent) !important;
-    }
-    #consoleOutput {
-      color: var(--text-primary);
-    }
-
-    /* 3D Toolpath Visualizer & Calibration Mesh */
-    #view3d {
-      touch-action: none;
-      cursor: grab;
-      user-select: none;
-      -webkit-user-select: none;
-    }
-    #view3d:active {
-      cursor: grabbing;
-    }
-    .cam-btn {
-      background-color: var(--bg-card);
-      color: var(--text-secondary);
-      border: 1px solid var(--border-subtle);
-      border-radius: 6px;
-      padding: 3px 8px;
-      font-size: 11px;
-      font-family: 'JetBrains Mono', monospace;
-      font-weight: 600;
-      transition: all 0.15s ease;
-    }
-    .cam-btn:hover {
-      color: var(--text-primary);
-      border-color: var(--border-strong);
-    }
-    .cam-btn.active {
-      background-color: var(--accent);
-      color: var(--accent-contrast);
-      border-color: var(--accent);
-    }
-    .mesh-grid {
-      display: grid;
-      gap: 6px;
-    }
-    .mesh-cell {
-      border-radius: 8px;
-      padding: 10px 4px;
-      text-align: center;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11px;
-      font-weight: 600;
-      border: 1px solid var(--border-subtle);
-      font-variant-numeric: tabular-nums;
-    }
-  </style>
+  <title>ForgeQueue · Kobra Neo</title>
+  <link rel="stylesheet" href="/static/tailwind.css" />
+  <link rel="stylesheet" href="/static/studio.css" />
+  <script defer src="/static/studio.js"></script>
 </head>
 <body class="min-h-screen flex flex-col">
 
@@ -420,7 +76,7 @@
       <div class="p-3 border-t text-xs" style="border-color: var(--border-subtle); color: var(--text-muted);">
         <div class="sidebar-footer-text flex items-center justify-between font-mono">
           <span>API ADAPTER</span>
-          <span id="sidebarModeTag" class="text-emerald-400">SIMULATED</span>
+          <span id="sidebarModeTag" class="text-emerald-400">OFFLINE</span>
         </div>
       </div>
     </aside>
@@ -442,7 +98,7 @@
             <div class="truncate">
               <div class="flex items-center gap-2">
                 <span id="headerPrinterName" class="text-xs sm:text-sm font-semibold truncate">Anycubic Kobra Neo</span>
-                <span id="headerConnTag" class="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">LIVE API</span>
+                <span id="headerConnTag" class="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">OFFLINE</span>
               </div>
             </div>
           </div>
@@ -454,21 +110,19 @@
           <div class="surface px-2.5 py-1.5 flex items-center gap-1.5 shrink-0" title="Hotend Temperature">
             <span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>
             <span style="color: var(--text-muted);">NOZ</span>
-            <span id="hdrHotend" class="font-semibold">200.0°</span>
-            <span id="hdrHotendTarget" style="color: var(--text-muted);">/ 200°</span>
+            <span id="hdrHotend" class="font-semibold">—</span>
+            <span id="hdrHotendTarget" style="color: var(--text-muted);"></span>
           </div>
           <div class="surface px-2.5 py-1.5 flex items-center gap-1.5 shrink-0" title="Heated Bed Temperature">
             <span class="w-2 h-2 rounded-full bg-rose-400 shrink-0"></span>
             <span style="color: var(--text-muted);">BED</span>
-            <span id="hdrBed" class="font-semibold">60.0°</span>
-            <span id="hdrBedTarget" style="color: var(--text-muted);">/ 60°</span>
+            <span id="hdrBed" class="font-semibold">—</span>
+            <span id="hdrBedTarget" style="color: var(--text-muted);"></span>
           </div>
-          <div id="hdrStatePill" class="px-2.5 py-1.5 rounded-lg font-semibold uppercase tracking-wider text-[11px] shrink-0 bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-            PRINTING
-          </div>
+          <div id="hdrStatePill" role="status" class="px-2.5 py-1.5 rounded-lg font-semibold uppercase tracking-wider text-[11px] shrink-0 bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">CONNECTING</div>
           <div id="hdrOnlineUsers" class="hidden xl:flex surface px-2.5 py-1.5 items-center gap-1.5 text-[11px] shrink-0" title="Connected Web Clients">
             <span style="color: var(--text-muted);">ONLINE</span>
-            <span id="hdrOnlineCount" class="font-semibold">1</span>
+            <span id="hdrOnlineCount" class="font-semibold">0</span>
           </div>
           <div id="hdrUsbStats" class="hidden 2xl:flex surface px-2.5 py-1.5 items-center gap-1.5 text-[11px] shrink-0" title="USB Serial Pipeline (In-Flight / Cmds per sec / Resends)">
             <span style="color: var(--text-muted);">USB</span>
@@ -484,7 +138,7 @@
             <span id="themeModeLabel">SYS</span>
           </button>
 
-          <button onclick="requestEmergencyStop()" class="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-mono font-bold text-xs tracking-wider flex items-center gap-1.5 shadow-lg shadow-red-600/25 border border-red-400/40 transition-all">
+          <button id="emergencyStop" onclick="requestEmergencyStop()" class="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-mono font-bold text-xs tracking-wider flex items-center gap-1.5 shadow-lg shadow-red-600/25 border border-red-400/40 transition-all">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
             <span>E-STOP</span>
           </button>
@@ -499,12 +153,12 @@
               <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
             </div>
             <div>
-              <div class="font-semibold text-sm text-red-400">EMERGENCY STOP TRIGGERED (M112)</div>
-              <div class="text-xs" style="color: var(--text-secondary);">All heaters disabled, motion halted, and active print aborted. Clear any physical obstruction before restarting firmware.</div>
+              <div class="font-semibold text-sm text-red-400">PRINTER SESSION HALTED</div>
+              <div class="text-xs" style="color: var(--text-secondary);">Inspect the printer and bed. Disconnect and reset the printer before reconnecting.</div>
             </div>
           </div>
-          <button onclick="recoverFromEstop()" class="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold font-mono shrink-0">
-            FIRMWARE RESTART (M999)
+          <button id="recoverBtn" onclick="recoverFromEstop()" class="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold font-mono shrink-0">
+            Disconnect to Reset
           </button>
         </div>
       </div>
@@ -521,7 +175,7 @@
               <div id="bedClearSubtitle" class="text-xs" style="color: var(--text-secondary);">Remove the finished part from the build plate before starting the next queued job.</div>
             </div>
           </div>
-          <button onclick="confirmBedClear()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shrink-0 flex items-center gap-2">
+          <button id="bedClearBtn" onclick="confirmBedClear()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shrink-0 flex items-center gap-2">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
             <span>Bed is Clear — Start Next</span>
           </button>
@@ -546,10 +200,10 @@
                 <div class="min-w-0">
                   <div class="flex items-center gap-2 mb-1">
                     <span class="text-[11px] font-mono uppercase tracking-wider" style="color: var(--text-muted);">Active Print Job</span>
-                    <span id="jobMaterialBadge" class="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-400 font-semibold">PLA</span>
-                    <span id="jobStateBadge" class="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-semibold">PRINTING</span>
+                    <span id="jobMaterialBadge" class="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-400 font-semibold">—</span>
+                    <span id="jobStateBadge" class="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-semibold">CONNECTING</span>
                   </div>
-                  <h1 id="jobFileName" class="text-lg sm:text-xl font-bold truncate font-mono">benchy_0.2mm_pla.gcode</h1>
+                  <h1 id="jobFileName" class="text-lg sm:text-xl font-bold truncate font-mono">No active print</h1>
                 </div>
 
                 <!-- Primary Job Controls -->
@@ -562,7 +216,7 @@
                     <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
                     <span>Pause</span>
                   </button>
-                  <button id="btnSkipCooldown" onclick="handleSkipCooldown()" class="surface-btn px-3 py-2 text-xs font-semibold hidden items-center gap-1.5" title="Skip remaining bed cooldown and proceed to push-off/clear">
+                  <button id="btnSkipCooldown" onclick="handleSkipCooldown()" class="surface-btn px-3 py-2 text-xs font-semibold hidden items-center gap-1.5" title="Skip the remaining cooldown">
                     <span>Skip Cooldown</span>
                   </button>
                   <button id="btnCancel" onclick="requestCancelJob()" class="surface-btn px-3.5 py-2 text-xs font-semibold text-red-400 hover:border-red-500/40 flex items-center gap-1.5">
@@ -582,8 +236,8 @@
                       <circle id="progressRingCircle" cx="60" cy="60" r="52" fill="none" stroke="#10B981" stroke-width="8" stroke-linecap="round" stroke-dasharray="326.72" stroke-dashoffset="180" style="transition: stroke-dashoffset 0.5s ease;" />
                     </svg>
                     <div class="absolute inset-0 flex flex-col items-center justify-center font-mono tabular-nums">
-                      <span id="jobProgressPct" class="text-2xl font-bold">45%</span>
-                      <span id="jobLayerShort" class="text-[11px]" style="color: var(--text-muted);">L 112/248</span>
+                      <span id="jobProgressPct" class="text-2xl font-bold">0%</span>
+                      <span id="jobLayerShort" class="text-[11px]" style="color: var(--text-muted);">L 0/0</span>
                     </div>
                   </div>
                 </div>
@@ -593,19 +247,19 @@
                   <div class="grid grid-cols-2 gap-3 font-mono tabular-nums">
                     <div class="surface p-3">
                       <div class="text-[10px] uppercase tracking-wider" style="color: var(--text-muted);">Layer Progress</div>
-                      <div id="jobLayerFull" class="text-sm font-semibold mt-0.5">112 / 248</div>
+                      <div id="jobLayerFull" class="text-sm font-semibold mt-0.5">0 / 0</div>
                     </div>
                     <div class="surface p-3">
                       <div class="text-[10px] uppercase tracking-wider" style="color: var(--text-muted);">Filament Used</div>
-                      <div id="jobFilament" class="text-sm font-semibold mt-0.5">6.2 / 13.8 g</div>
+                      <div id="jobFilament" class="text-sm font-semibold mt-0.5">0.0 / 0.0 g</div>
                     </div>
                     <div class="surface p-3">
                       <div class="text-[10px] uppercase tracking-wider" style="color: var(--text-muted);">Elapsed Time</div>
-                      <div id="jobElapsed" class="text-sm font-semibold mt-0.5">00:34:12</div>
+                      <div id="jobElapsed" class="text-sm font-semibold mt-0.5">—</div>
                     </div>
                     <div class="surface p-3">
                       <div class="text-[10px] uppercase tracking-wider" style="color: var(--text-muted);">Remaining ETA</div>
-                      <div id="jobRemaining" class="text-sm font-semibold mt-0.5 text-cyan-400">00:41:48</div>
+                      <div id="jobRemaining" class="text-sm font-semibold mt-0.5 text-cyan-400">—</div>
                     </div>
                   </div>
                   <!-- Linear Progress Bar -->
@@ -625,14 +279,14 @@
                       <span id="speedOverrideVal" class="font-mono font-semibold tabular-nums text-cyan-400">100%</span>
                     </div>
                   </div>
-                  <input id="speedSlider" type="range" min="10" max="300" step="5" value="100" oninput="setSpeedOverride(this.value)" />
+                  <input id="speedSlider" aria-label="Speed override" type="range" min="10" max="300" step="5" value="100" oninput="showOverride('speed', this.value)" onchange="setSpeedOverride(this.value)" />
                 </div>
                 <div>
                   <div class="flex items-center justify-between text-xs mb-1.5">
                     <span style="color: var(--text-secondary);">Extrusion Flow Rate (M221)</span>
                     <span id="flowOverrideVal" class="font-mono font-semibold tabular-nums text-cyan-400">100%</span>
                   </div>
-                  <input id="flowSlider" type="range" min="50" max="200" step="1" value="100" oninput="setFlowOverride(this.value)" />
+                  <input id="flowSlider" aria-label="Flow override" type="range" min="50" max="150" step="1" value="100" oninput="showOverride('flow', this.value)" onchange="setFlowOverride(this.value)" />
                 </div>
               </div>
             </div>
@@ -642,7 +296,7 @@
               <div class="flex items-center justify-between">
                 <div>
                   <h2 class="text-sm font-semibold">Thermal Telemetry</h2>
-                  <p class="text-xs" style="color: var(--text-muted);">60-second live PID window</p>
+                  <p class="text-xs" style="color: var(--text-muted);">Recent temperature readings</p>
                 </div>
                 <div class="flex items-center gap-3 text-[11px] font-mono">
                   <span class="flex items-center gap-1.5"><span class="w-2.5 h-0.5 bg-amber-500 inline-block"></span>Hotend</span>
@@ -663,11 +317,11 @@
                     <span class="text-xs font-medium flex items-center gap-1.5">
                       <span class="w-2 h-2 rounded-full bg-amber-500"></span>Hotend
                     </span>
-                    <span id="dashHotendActual" class="font-mono font-bold text-sm tabular-nums text-amber-500">200.0°C</span>
+                    <span id="dashHotendActual" class="font-mono font-bold text-sm tabular-nums text-amber-500">—</span>
                   </div>
                   <div class="flex items-center gap-1.5">
                     <button onclick="nudgeTemp('hotend', -5)" class="surface-btn w-7 h-7 flex items-center justify-center font-mono text-xs">-</button>
-                    <input id="inputHotendTarget" type="number" min="0" max="300" value="200" onchange="setTempTarget('hotend', this.value)" class="input-field w-full h-7 px-2 text-center font-mono text-xs tabular-nums" />
+                    <input id="inputHotendTarget" aria-label="Hotend target" type="number" min="0" max="260" value="0" onchange="setTempTarget('hotend', this.value)" class="input-field w-full h-7 px-2 text-center font-mono text-xs tabular-nums" />
                     <button onclick="nudgeTemp('hotend', 5)" class="surface-btn w-7 h-7 flex items-center justify-center font-mono text-xs">+</button>
                   </div>
                 </div>
@@ -678,11 +332,11 @@
                     <span class="text-xs font-medium flex items-center gap-1.5">
                       <span class="w-2 h-2 rounded-full bg-rose-400"></span>Heated Bed
                     </span>
-                    <span id="dashBedActual" class="font-mono font-bold text-sm tabular-nums text-rose-400">60.0°C</span>
+                    <span id="dashBedActual" class="font-mono font-bold text-sm tabular-nums text-rose-400">—</span>
                   </div>
                   <div class="flex items-center gap-1.5">
                     <button onclick="nudgeTemp('bed', -5)" class="surface-btn w-7 h-7 flex items-center justify-center font-mono text-xs">-</button>
-                    <input id="inputBedTarget" type="number" min="0" max="120" value="60" onchange="setTempTarget('bed', this.value)" class="input-field w-full h-7 px-2 text-center font-mono text-xs tabular-nums" />
+                    <input id="inputBedTarget" aria-label="Bed target" type="number" min="0" max="110" value="0" onchange="setTempTarget('bed', this.value)" class="input-field w-full h-7 px-2 text-center font-mono text-xs tabular-nums" />
                     <button onclick="nudgeTemp('bed', 5)" class="surface-btn w-7 h-7 flex items-center justify-center font-mono text-xs">+</button>
                   </div>
                 </div>
@@ -764,7 +418,7 @@
                     <input type="checkbox" id="followLive" checked onchange="onToggleFollow()" class="accent-current" />
                     <span>Follow</span>
                   </label>
-                  <input id="layerSlider" type="range" min="0" max="0" value="0" oninput="onScrubLayer(true)" class="flex-1" />
+                  <input id="layerSlider" aria-label="Toolpath layer" type="range" disabled min="0" max="0" value="0" oninput="onScrubLayer(true)" class="flex-1" />
                   <span id="layerZLabel" class="font-mono text-[11px] tabular-nums shrink-0 min-w-[74px] text-right" style="color: var(--text-muted);">Z 0.00 mm</span>
                 </div>
               </div>
@@ -787,7 +441,7 @@
                   <button onclick="setJogStep(0.1)" data-step="0.1" class="step-btn px-2 py-1 rounded transition-colors">0.1</button>
                   <button onclick="setJogStep(1)" data-step="1" class="step-btn px-2 py-1 rounded transition-colors">1</button>
                   <button onclick="setJogStep(10)" data-step="10" class="step-btn px-2 py-1 rounded bg-cyan-500/20 text-cyan-400 font-semibold transition-colors">10</button>
-                  <button onclick="setJogStep(50)" data-step="50" class="step-btn px-2 py-1 rounded transition-colors">50mm</button>
+                  <button onclick="setJogStep(25)" data-step="25" class="step-btn px-2 py-1 rounded transition-colors">25 mm</button>
                 </div>
               </div>
 
@@ -877,7 +531,7 @@
                     <span class="font-medium">Part Cooling Fan</span>
                     <span id="fanSpeedVal" class="font-mono font-semibold tabular-nums text-cyan-400">100%</span>
                   </div>
-                  <input id="fanSlider" type="range" min="0" max="100" value="100" oninput="setFanSpeed(this.value)" />
+                  <input id="fanSlider" aria-label="Fan speed" type="range" min="0" max="100" value="100" oninput="showOverride('fan', this.value)" onchange="setFanSpeed(this.value)" />
                   <div class="grid grid-cols-3 gap-1.5 font-mono text-xs">
                     <button onclick="setFanSpeed(0)" class="surface-btn py-1">0%</button>
                     <button onclick="setFanSpeed(50)" class="surface-btn py-1">50%</button>
@@ -897,15 +551,15 @@
           <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div class="card p-4">
               <div class="text-xs" style="color: var(--text-muted);">Jobs Queued</div>
-              <div id="qStatCount" class="text-2xl font-bold font-mono tabular-nums mt-1">3</div>
+              <div id="qStatCount" class="text-2xl font-bold font-mono tabular-nums mt-1">0</div>
             </div>
             <div class="card p-4">
               <div class="text-xs" style="color: var(--text-muted);">Total Estimated Time</div>
-              <div id="qStatTime" class="text-2xl font-bold font-mono tabular-nums mt-1 text-cyan-400">06h 42m</div>
+              <div id="qStatTime" class="text-2xl font-bold font-mono tabular-nums mt-1 text-cyan-400">—</div>
             </div>
             <div class="card p-4">
               <div class="text-xs" style="color: var(--text-muted);">Total Filament Needed</div>
-              <div id="qStatFilament" class="text-2xl font-bold font-mono tabular-nums mt-1">148.5 g</div>
+              <div id="qStatFilament" class="text-2xl font-bold font-mono tabular-nums mt-1">0.0 g</div>
             </div>
             <div class="card p-4">
               <div class="text-xs" style="color: var(--text-muted);">Queue Engine</div>
@@ -917,8 +571,8 @@
             <!-- Left: Interactive Queue List + Upload Zone (8 cols) -->
             <div class="xl:col-span-8 space-y-4">
               <!-- Drag-and-Drop Upload Zone -->
-              <div id="gcodeDropZone" class="drop-zone card p-5 border-dashed border-2 text-center transition-all cursor-pointer" style="border-color: var(--border-strong);" onclick="document.getElementById('gcodeFileInput').click()">
-                <input id="gcodeFileInput" type="file" accept=".gcode,.gco,.g" multiple class="hidden" onchange="handleGcodeFiles(this.files)" />
+              <div id="gcodeDropZone" role="button" tabindex="0" aria-label="Upload G-code files" class="drop-zone card p-5 border-dashed border-2 text-center transition-all cursor-pointer" style="border-color: var(--border-strong);" onclick="if (event.target.id !== 'gcodeFileInput') document.getElementById('gcodeFileInput').click()">
+                <input id="gcodeFileInput" type="file" accept=".gcode" multiple class="hidden" onchange="handleGcodeFiles(this.files)" />
                 <div class="flex flex-col sm:flex-row items-center justify-between gap-4">
                   <div class="flex items-center gap-3 text-left">
                     <div class="w-10 h-10 rounded-lg bg-cyan-500/15 text-cyan-400 flex items-center justify-center shrink-0">
@@ -929,7 +583,7 @@
                       <div class="text-xs" style="color: var(--text-muted);">Automatically parses estimated print time, filament usage, and target temperatures</div>
                     </div>
                   </div>
-                  <button type="button" onclick="event.stopPropagation(); addDemoJobToQueue();" class="surface-btn px-3.5 py-2 text-xs font-semibold shrink-0 text-cyan-400">
+                  <button type="button" id="demoJobBtn" onclick="event.stopPropagation(); addDemoJobToQueue();" class="surface-btn px-3.5 py-2 text-xs font-semibold shrink-0 text-cyan-400">
                     + Add Demo Job
                   </button>
                 </div>
@@ -958,7 +612,7 @@
                       <div class="text-xs font-medium">Auto-Start Next Job</div>
                       <div class="text-[11px]" style="color: var(--text-muted);">Automatically advance queue when current job ends</div>
                     </div>
-                    <button id="toggleAutoStart" class="toggle-switch" data-checked="true" onclick="toggleQueueSetting('autoStart')"></button>
+                    <button id="toggleAutoStart" type="button" role="switch" aria-label="Start after upload" aria-checked="false" class="toggle-switch" data-checked="true" onclick="toggleQueueSetting('autoStart')"></button>
                   </div>
 
                   <div class="flex items-center justify-between gap-3 pt-3 border-t" style="border-color: var(--border-subtle);">
@@ -966,23 +620,23 @@
                       <div class="text-xs font-medium">Require "Bed Cleared" Gate</div>
                       <div class="text-[11px]" style="color: var(--text-muted);">Pause between prints until user confirms plate is clear</div>
                     </div>
-                    <button id="toggleBedClear" class="toggle-switch" data-checked="true" onclick="toggleQueueSetting('requireBedClear')"></button>
+                    <button id="toggleBedClear" type="button" role="switch" aria-label="Require manual bed clearing" aria-checked="false" class="toggle-switch" data-checked="true" onclick="toggleQueueSetting('requireBedClear')"></button>
                   </div>
 
                   <div class="flex items-center justify-between gap-3 pt-3 border-t" style="border-color: var(--border-subtle);">
                     <div>
                       <div class="text-xs font-medium">Cooldown Bed Before Prompt</div>
-                      <div class="text-[11px]" style="color: var(--text-muted);">Turn off bed heater before notifying for part removal</div>
+                      <div class="text-[11px]" style="color: var(--text-muted);">Wait for the cooling threshold before presenting the bed</div>
                     </div>
-                    <button id="toggleCooldown" class="toggle-switch" data-checked="true" onclick="toggleQueueSetting('cooldownBeforeNext')"></button>
+                    <button id="toggleCooldown" type="button" role="switch" aria-label="Cool before manual clearing" aria-checked="false" class="toggle-switch" data-checked="true" onclick="toggleQueueSetting('cooldownBeforeNext')"></button>
                   </div>
 
                   <div class="flex items-center justify-between gap-3 pt-3 border-t" style="border-color: var(--border-subtle);">
                     <div>
                       <div class="text-xs font-medium">Recalibrate Bed (G29)</div>
-                      <div class="text-[11px]" style="color: var(--text-muted);">Probe fresh mesh before each job instead of M420 S1</div>
+                      <div class="text-[11px]" style="color: var(--text-muted);">Reuse the existing mesh by default. Probe if the printer reports no mesh.</div>
                     </div>
-                    <button id="toggleRecalG29" class="toggle-switch" data-checked="false" onclick="toggleQueueSetting('recalibrateG29')"></button>
+                    <button id="toggleRecalG29" type="button" role="switch" aria-label="Run slicer bed leveling" aria-checked="false" class="toggle-switch" data-checked="false" onclick="toggleQueueSetting('recalibrateG29')"></button>
                   </div>
 
                   <div class="pt-3 border-t space-y-2" style="border-color: var(--border-subtle);">
@@ -990,11 +644,11 @@
                     <div class="grid grid-cols-2 gap-2">
                       <div>
                         <label class="text-[10px] font-mono" style="color: var(--text-muted);">EJECT TEMP (°C)</label>
-                        <input id="ejectTempInput" type="number" min="20" max="80" step="1" value="32" class="input-field w-full px-2 py-1 font-mono text-xs tabular-nums" />
+                        <input id="ejectTempInput" aria-label="Ejection temperature" type="number" min="20" max="80" step="1" value="32" class="input-field w-full px-2 py-1 font-mono text-xs tabular-nums" />
                       </div>
                       <div>
                         <label class="text-[10px] font-mono" style="color: var(--text-muted);">SWEEP Z (mm)</label>
-                        <input id="sweepZInput" type="number" min="0.5" max="30" step="0.5" value="2.0" class="input-field w-full px-2 py-1 font-mono text-xs tabular-nums" />
+                        <input id="sweepZInput" aria-label="Sweep height" type="number" min="0.5" max="30" step="0.5" value="2.0" class="input-field w-full px-2 py-1 font-mono text-xs tabular-nums" />
                       </div>
                     </div>
                     <button onclick="saveSweepSettings()" class="surface-btn w-full py-1.5 text-xs font-semibold">Apply Sweep Settings</button>
@@ -1022,7 +676,7 @@
             <!-- Search -->
             <div class="relative flex-1 max-w-md">
               <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2" style="color: var(--text-muted);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input id="fileSearchInput" type="text" placeholder="Search G-code files..." oninput="renderFileLibrary()" class="input-field w-full pl-9 pr-3 py-2 text-xs" />
+              <input id="fileSearchInput" aria-label="Search G-code files" type="text" placeholder="Search G-code files..." oninput="renderFileLibrary()" class="input-field w-full pl-9 pr-3 py-2 text-xs" />
             </div>
 
             <!-- Material Filters + View Mode -->
@@ -1063,7 +717,7 @@
               </div>
               <div class="flex items-center gap-3 text-xs">
                 <label class="flex items-center gap-2 cursor-pointer select-none" style="color: var(--text-secondary);">
-                  <input id="filterTempPoll" type="checkbox" checked onchange="renderConsole()" class="accent-cyan-500" />
+                  <input id="filterTempPoll" type="checkbox" onchange="renderConsole()" class="accent-cyan-500" />
                   <span>Hide M105 polling</span>
                 </label>
                 <button onclick="clearConsole()" class="surface-btn px-2.5 py-1 text-xs">Clear</button>
@@ -1077,7 +731,7 @@
 
             <!-- Command Input -->
             <form onsubmit="handleConsoleSubmit(event)" class="mt-3 flex gap-2">
-              <input id="consoleInput" type="text" placeholder="Enter G-code (e.g. G28, M104 S200, M106 S255)..." autocomplete="off" onkeydown="handleConsoleKeydown(event)" class="input-field flex-1 px-3 py-2 font-mono text-xs uppercase" />
+              <input id="consoleInput" aria-label="G-code command" maxlength="80" type="text" placeholder="Enter G-code (e.g. G28, M104 S200, M106 S255)..." autocomplete="off" onkeydown="handleConsoleKeydown(event)" class="input-field flex-1 px-3 py-2 font-mono text-xs uppercase" />
               <button type="submit" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold font-mono">SEND</button>
             </form>
           </div>
@@ -1107,7 +761,7 @@
                 <div class="text-xs font-semibold">Park Head</div>
                 <div class="text-[10px] font-mono text-cyan-400 mt-0.5">G27 P2</div>
               </button>
-              <button onclick="runMacro('PID Autotune', 'M303 E0 S200 C8')" class="surface-btn p-3 text-left">
+              <button onclick="runMacro('PID Autotune', 'M303 E0 S205 C8 U1')" class="surface-btn p-3 text-left">
                 <div class="text-xs font-semibold">PID Autotune</div>
                 <div class="text-[10px] font-mono text-amber-400 mt-0.5">M303 E0 S200</div>
               </button>
@@ -1115,9 +769,9 @@
                 <div class="text-xs font-semibold">Disable Steppers</div>
                 <div class="text-[10px] font-mono text-cyan-400 mt-0.5">M84</div>
               </button>
-              <button onclick="runMacro('Reboot Firmware', 'M999')" class="surface-btn p-3 text-left hover:border-red-500/40">
-                <div class="text-xs font-semibold text-red-400">Reboot Firmware</div>
-                <div class="text-[10px] font-mono text-red-400 mt-0.5">M999</div>
+              <button onclick="requestPrinterReset()" class="surface-btn p-3 text-left hover:border-red-500/40">
+                <div class="text-xs font-semibold text-red-400">Reset Connection</div>
+                <div class="text-[10px] font-mono text-red-400 mt-0.5">Disconnect, then reset at the printer</div>
               </button>
             </div>
           </div>
@@ -1173,12 +827,12 @@
                 <div>
                   <div class="text-[11px] font-mono mb-2" style="color: var(--text-muted);">2. Step nozzle until A4 paper has light drag:</div>
                   <div class="grid grid-cols-3 sm:grid-cols-6 gap-1.5 font-mono text-xs">
-                    <button onclick="paperStep(-0.25)" class="surface-btn py-2">-0.25</button>
+                    <button onclick="paperStep(-0.02)" class="surface-btn py-2">−0.02</button>
                     <button onclick="paperStep(-0.10)" class="surface-btn py-2">-0.10</button>
                     <button onclick="paperStep(-0.05)" class="surface-btn py-2">-0.05</button>
                     <button onclick="paperStep(0.05)" class="surface-btn py-2">+0.05</button>
                     <button onclick="paperStep(0.10)" class="surface-btn py-2">+0.10</button>
-                    <button onclick="paperStep(0.25)" class="surface-btn py-2">+0.25</button>
+                    <button onclick="paperStep(0.02)" class="surface-btn py-2">+0.02</button>
                   </div>
                 </div>
               </div>
@@ -1275,42 +929,38 @@
               <div class="flex items-center justify-between">
                 <div>
                   <h2 class="text-sm font-semibold">Backend API & Transport</h2>
-                  <p class="text-xs" style="color: var(--text-muted);">Connect ForgeQueue to any REST/WebSocket printer server</p>
+                  <p class="text-xs" style="color: var(--text-muted);">Configure this Marlin studio and its serial connection</p>
                 </div>
                 <div class="flex items-center gap-2">
-                  <span class="text-xs font-mono" style="color: var(--text-secondary);">Sim Mode</span>
-                  <button id="toggleSimMode" class="toggle-switch" data-checked="true" onclick="toggleSimulationMode()"></button>
+                  <span class="text-xs font-mono" style="color: var(--text-secondary);">Simulation</span>
+                  <button id="toggleSimMode" type="button" class="surface-btn px-2 py-1 text-[11px]" onclick="toggleSimulationMode()">How to run</button>
                 </div>
               </div>
 
               <div class="space-y-3">
-                <div>
-                  <label class="block text-xs mb-1" style="color: var(--text-secondary);">Firmware / Protocol Preset</label>
-                  <select id="setProtocol" class="input-field w-full px-3 py-2 text-xs font-mono">
-                    <option value="generic">Generic REST Queue API</option>
-                    <option value="octoprint">OctoPrint REST API</option>
-                    <option value="moonraker">Moonraker / Klipper</option>
-                    <option value="marlin">Marlin Serial Bridge</option>
-                  </select>
-                </div>
-                <div>
+              <div>
+                <label for="setOperator" class="block text-xs mb-1" style="color: var(--text-secondary);">Operator Name</label>
+                <input id="setOperator" type="text" maxlength="80" class="input-field w-full px-3 py-2 text-xs font-mono" />
+              </div>
+              <div>
                   <label class="block text-xs mb-1" style="color: var(--text-secondary);">Backend API Base URL</label>
-                  <input id="setApiUrl" type="text" value="http://localhost:8000/api" class="input-field w-full px-3 py-2 text-xs font-mono" />
+                  <input id="setApiUrl" readonly type="text" value="http://localhost:8000/api" class="input-field w-full px-3 py-2 text-xs font-mono" />
                 </div>
                 <div>
                   <label class="block text-xs mb-1" style="color: var(--text-secondary);">WebSocket Telemetry URL</label>
-                  <input id="setWsUrl" type="text" value="ws://localhost:8000/ws/telemetry" class="input-field w-full px-3 py-2 text-xs font-mono" />
+                  <input id="setWsUrl" readonly type="text" value="ws://localhost:8000/ws/telemetry" class="input-field w-full px-3 py-2 text-xs font-mono" />
                 </div>
                 <div class="grid grid-cols-2 gap-3">
                   <div>
                     <label class="block text-xs mb-1" style="color: var(--text-secondary);">Serial Port</label>
-                    <input id="setSerialPort" type="text" value="/dev/ttyUSB0" class="input-field w-full px-3 py-2 text-xs font-mono" />
+                    <input id="setSerialPort" type="text" maxlength="200" placeholder="Auto-detect CH340" class="input-field w-full px-3 py-2 text-xs font-mono" />
                   </div>
                   <div>
                     <label class="block text-xs mb-1" style="color: var(--text-secondary);">Baud Rate</label>
                     <select id="setBaudRate" class="input-field w-full px-3 py-2 text-xs font-mono">
-                      <option value="115200">115200</option>
-                      <option value="250000" selected>250000</option>
+                      <option value="">Server default</option>
+                    <option value="115200">115200</option>
+                      <option value="250000">250000</option>
                     </select>
                   </div>
                 </div>
@@ -1321,36 +971,36 @@
             <div class="card p-5 space-y-4">
               <div>
                 <h2 class="text-sm font-semibold">Printer Hardware Profile</h2>
-                <p class="text-xs" style="color: var(--text-muted);">Machine dimensions and thermal safety limits</p>
+                <p class="text-xs" style="color: var(--text-muted);">Build preview dimensions and dashboard temperature limits</p>
               </div>
 
               <div class="space-y-3">
                 <div>
                   <label class="block text-xs mb-1" style="color: var(--text-secondary);">Printer Name</label>
-                  <input id="setPrinterName" type="text" value="Generic FDM Printer" class="input-field w-full px-3 py-2 text-xs" />
+                  <input id="setPrinterName" type="text" maxlength="60" value="Generic FDM Printer" class="input-field w-full px-3 py-2 text-xs" />
                 </div>
                 <div class="grid grid-cols-3 gap-3">
                   <div>
                     <label class="block text-xs mb-1" style="color: var(--text-secondary);">Build X (mm)</label>
-                    <input id="setVolX" type="number" value="220" class="input-field w-full px-3 py-2 text-xs font-mono" />
+                    <input id="setVolX" type="number" min="1" max="1000" value="220" class="input-field w-full px-3 py-2 text-xs font-mono" />
                   </div>
                   <div>
                     <label class="block text-xs mb-1" style="color: var(--text-secondary);">Build Y (mm)</label>
-                    <input id="setVolY" type="number" value="220" class="input-field w-full px-3 py-2 text-xs font-mono" />
+                    <input id="setVolY" type="number" min="1" max="1000" value="220" class="input-field w-full px-3 py-2 text-xs font-mono" />
                   </div>
                   <div>
                     <label class="block text-xs mb-1" style="color: var(--text-secondary);">Build Z (mm)</label>
-                    <input id="setVolZ" type="number" value="250" class="input-field w-full px-3 py-2 text-xs font-mono" />
+                    <input id="setVolZ" type="number" min="1" max="1000" value="250" class="input-field w-full px-3 py-2 text-xs font-mono" />
                   </div>
                 </div>
                 <div class="grid grid-cols-2 gap-3">
                   <div>
                     <label class="block text-xs mb-1" style="color: var(--text-secondary);">Max Nozzle Temp (°C)</label>
-                    <input id="setMaxNozzle" type="number" value="260" class="input-field w-full px-3 py-2 text-xs font-mono" />
+                    <input id="setMaxNozzle" type="number" min="0" max="260" value="260" class="input-field w-full px-3 py-2 text-xs font-mono" />
                   </div>
                   <div>
                     <label class="block text-xs mb-1" style="color: var(--text-secondary);">Max Bed Temp (°C)</label>
-                    <input id="setMaxBed" type="number" value="110" class="input-field w-full px-3 py-2 text-xs font-mono" />
+                    <input id="setMaxBed" type="number" min="0" max="110" value="110" class="input-field w-full px-3 py-2 text-xs font-mono" />
                   </div>
                 </div>
                 <div class="pt-2 flex justify-end">
@@ -1404,7 +1054,7 @@
   <!-- =========================================================================
        CONFIRMATION MODAL (Replaces alert/confirm)
        ========================================================================= -->
-  <div id="confirmModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm">
+  <div id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalMessage" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm">
     <div class="card max-w-md w-full p-5 space-y-4">
       <div class="flex items-start gap-3">
         <div id="modalIconWrap" class="w-10 h-10 rounded-lg bg-red-500/15 text-red-400 flex items-center justify-center shrink-0">
@@ -1425,2336 +1075,10 @@
   <!-- =========================================================================
        TOAST NOTIFICATION STACK
        ========================================================================= -->
-  <div id="toastContainer" class="fixed bottom-20 lg:bottom-5 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"></div>
+  <div id="toastContainer" role="status" aria-live="polite" class="fixed bottom-20 lg:bottom-5 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"></div>
 
   <!-- =========================================================================
        APPLICATION LOGIC & SIMULATION ENGINE
        ========================================================================= -->
-  <script>
-    /* =========================================================================
-       1. KOBRA-NEO-QUEUE BACKEND API ADAPTER (with optional Simulation fallback)
-       ========================================================================= */
-    const _isHttpOrigin = window.location.protocol === 'http:' || window.location.protocol === 'https:';
-    const _defaultApiUrl = _isHttpOrigin ? `${window.location.origin}/api` : 'http://127.0.0.1:8765/api';
-    const _defaultWsUrl = _isHttpOrigin
-      ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws?user=ForgeQueue`
-      : 'ws://127.0.0.1:8765/ws?user=ForgeQueue';
-
-    const PrinterAPI = {
-      async _req(path, opts = {}) {
-        if (state.settings.simulationMode) return { ok: true, simulated: true };
-        try {
-          const res = await fetch(`${state.settings.apiUrl}${path}`, opts);
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            const msg = data.detail || res.statusText || 'Request failed';
-            logConsole('ERR', `API ${path}: ${msg}`);
-            showToast(msg, 'error');
-            return { ok: false, error: msg };
-          }
-          return { ok: true, ...data };
-        } catch (err) {
-          logConsole('ERR', `API Error (${path}): ${err.message}`);
-          return { ok: false, error: err.message };
-        }
-      },
-      connect(port) {
-        const q = port ? `?port=${encodeURIComponent(port)}` : '';
-        return this._req(`/printer/connect${q}`, { method: 'POST' });
-      },
-      disconnect() { return this._req('/printer/disconnect', { method: 'POST' }); },
-      getState() { return this._req('/state'); },
-      getFiles() { return this._req('/files'); },
-      deleteFile(filename) { return this._req(`/files/${encodeURIComponent(filename)}`, { method: 'DELETE' }); },
-      async uploadFile(file, repeatCount = 1, autoStart = false) {
-        if (state.settings.simulationMode) return { ok: true, simulated: true };
-        const fd = new FormData();
-        fd.append('file', file);
-        fd.append('repeat_count', String(repeatCount));
-        fd.append('submitted_by', 'ForgeQueue');
-        fd.append('auto_start', String(autoStart));
-        return this._req('/upload', { method: 'POST', body: fd });
-      },
-      queueExisting(filename, repeatCount = 1) {
-        return this._req('/queue', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filename, repeat_count: repeatCount, submitted_by: 'ForgeQueue' })
-        });
-      },
-      startQueue() { return this._req('/queue/start', { method: 'POST' }); },
-      pause() { return this._req('/printer/pause', { method: 'POST' }); },
-      resume() { return this._req('/printer/resume', { method: 'POST' }); },
-      confirmBedClear() { return this._req('/queue/bed-clear', { method: 'POST' }); },
-      triggerEmergencyStop() { return this._req('/printer/estop', { method: 'POST' }); },
-      tune(payload) {
-        return this._req('/printer/tune', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-      },
-      jog(axis, delta, feed = 1800) {
-        return this._req('/printer/jog', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ axis, delta, feed })
-        });
-      },
-      sendGcode(cmd) {
-        return this._req('/printer/gcode', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ command: cmd })
-        });
-      },
-      removeQueueItem(jobId) { return this._req(`/queue/${encodeURIComponent(jobId)}`, { method: 'DELETE' }); },
-      updateQueueQty(jobId, delta) {
-        return this._req(`/queue/${encodeURIComponent(jobId)}/qty`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ delta })
-        });
-      },
-      moveQueueItem(jobId, dir) { return this._req(`/queue/${encodeURIComponent(jobId)}/move/${dir}`, { method: 'POST' }); },
-      moveQueueToTop(jobId) { return this._req(`/queue/${encodeURIComponent(jobId)}/top`, { method: 'POST' }); },
-      reorderQueue(orderIds) {
-        return this._req('/queue/reorder', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ order: orderIds })
-        });
-      },
-      requeueHistory(jobId) { return this._req(`/history/${encodeURIComponent(jobId)}/requeue?submitted_by=ForgeQueue`, { method: 'POST' }); },
-      saveOptions(opts) {
-        return this._req('/settings/options', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(opts)
-        });
-      },
-      saveSweep(ejectTemp, sweepZ) {
-        return this._req('/settings/sweep', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ eject_temp: ejectTemp, sweep_z: sweepZ })
-        });
-      },
-      getPreview(filename) { return this._req(`/gcode/${encodeURIComponent(filename)}/preview`); },
-      skipCooldown() { return this._req('/printer/skip-cooldown', { method: 'POST' }); },
-      drySweep() { return this._req('/printer/dry-sweep', { method: 'POST' }); },
-      refreshMesh() { return this._req('/printer/mesh', { method: 'POST' }); },
-      autoLevel() { return this._req('/printer/autolevel', { method: 'POST' }); },
-      paperStart() { return this._req('/calibrate/paper/start', { method: 'POST' }); },
-      paperStep(delta) {
-        return this._req('/calibrate/paper/step', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ delta })
-        });
-      },
-      paperFinish() { return this._req('/calibrate/paper/finish', { method: 'POST' }); },
-      filament(action) { return this._req(`/printer/filament/${action}`, { method: 'POST' }); }
-    };
-
-    let liveSocket = null;
-    let liveConnected = false;
-    let lastLogCount = 0;
-
-    function mapBackendStatus(s) {
-      const m = {
-        disconnected: 'Disconnected',
-        idle: 'Idle',
-        printing: 'Printing',
-        paused: 'Paused',
-        cooldown: 'Heating',
-        ejecting: 'Printing',
-        awaiting_clear: 'Waiting for Bed Clear',
-        calibrating: 'Heating',
-        error: 'Halted'
-      };
-      return m[s] || 'Idle';
-    }
-
-    function inferMaterial(name) {
-      const n = (name || '').toLowerCase();
-      if (n.includes('petg')) return 'PETG';
-      if (n.includes('abs')) return 'ABS';
-      if (n.includes('tpu')) return 'TPU';
-      return 'PLA';
-    }
-
-    function applyBackendSnapshot(snap) {
-      const mappedStatus = mapBackendStatus(snap.state);
-      state.printer.status = mappedStatus;
-      state.printer.hotendActual = snap.temps?.hotend ?? 0;
-      state.printer.hotendTarget = snap.temps?.hotend_target ?? 0;
-      state.printer.bedActual = snap.temps?.bed ?? 0;
-      state.printer.bedTarget = snap.temps?.bed_target ?? 0;
-      if (snap.pos) {
-        state.printer.x = snap.pos.x ?? 0;
-        state.printer.y = snap.pos.y ?? 0;
-        state.printer.z = snap.pos.z ?? 0;
-        if (mappedStatus === 'Printing') {
-          state.printer.toolpathPoints.push({ x: state.printer.x, y: state.printer.y });
-          if (state.printer.toolpathPoints.length > 180) state.printer.toolpathPoints.shift();
-        }
-      }
-      if (typeof snap.z_offset === 'number') {
-        state.printer.zOffset = snap.z_offset;
-        const zStr = `${snap.z_offset >= 0 ? '+' : ''}${snap.z_offset.toFixed(2)} mm`;
-        const zEl = document.getElementById('zOffsetDisplay');
-        if (zEl) zEl.textContent = zStr;
-        const wzEl = document.getElementById('wizardZVal');
-        if (wzEl) wzEl.textContent = zStr;
-      }
-      if (snap.tune) {
-        state.printer.speedOverride = snap.tune.speed_pct ?? 100;
-        state.printer.flowOverride = snap.tune.flow_pct ?? 100;
-        state.printer.fanSpeed = snap.tune.fan_pct ?? 0;
-        const spdSlider = document.getElementById('speedSlider');
-        const spdInput = document.getElementById('speedInput');
-        if (spdSlider && document.activeElement !== spdSlider && document.activeElement !== spdInput) {
-          spdSlider.value = state.printer.speedOverride;
-          if (spdInput) spdInput.value = state.printer.speedOverride;
-          document.getElementById('speedOverrideVal').textContent = `${state.printer.speedOverride}%`;
-        }
-        const flwSlider = document.getElementById('flowSlider');
-        if (flwSlider && document.activeElement !== flwSlider) {
-          flwSlider.value = state.printer.flowOverride;
-          document.getElementById('flowOverrideVal').textContent = `${state.printer.flowOverride}%`;
-        }
-        const fanSlider = document.getElementById('fanSlider');
-        if (fanSlider && document.activeElement !== fanSlider) {
-          fanSlider.value = state.printer.fanSpeed;
-          document.getElementById('fanSpeedVal').textContent = `${state.printer.fanSpeed}%`;
-        }
-        const laInput = document.getElementById('linearAdvanceInput');
-        if (laInput && typeof snap.tune.linear_advance_k === 'number' && document.activeElement !== laInput) {
-          laInput.value = snap.tune.linear_advance_k.toFixed(3);
-        }
-      }
-      if (Array.isArray(snap.temp_history) && snap.temp_history.length > 0) {
-        const recent = snap.temp_history.slice(-60);
-        state.thermalHistory.hotendActual = recent.map(p => p.h);
-        state.thermalHistory.hotendTarget = recent.map(p => p.ht);
-        state.thermalHistory.bedActual = recent.map(p => p.b);
-        state.thermalHistory.bedTarget = recent.map(p => p.bt);
-      }
-
-      if (snap.options) {
-        state.queueSettings.requireBedClear = !snap.options.auto_push;
-        state.queueSettings.paused = Boolean(snap.options.pause_after_job);
-        state.queueSettings.recalibrateG29 = Boolean(snap.options.recalibrate_g29);
-        const tb = document.getElementById('toggleBedClear');
-        if (tb) tb.setAttribute('data-checked', String(state.queueSettings.requireBedClear));
-        const tg = document.getElementById('toggleRecalG29');
-        if (tg) tg.setAttribute('data-checked', String(state.queueSettings.recalibrateG29));
-      }
-      if (snap.sweep) {
-        const ejEl = document.getElementById('ejectTempInput');
-        const szEl = document.getElementById('sweepZInput');
-        if (ejEl && document.activeElement !== ejEl) ejEl.value = snap.sweep.eject_temp ?? 32;
-        if (szEl && document.activeElement !== szEl) szEl.value = snap.sweep.sweep_z ?? 2.0;
-      }
-
-      // Online users & USB pipeline HUD
-      const onCnt = document.getElementById('hdrOnlineCount');
-      const onWrap = document.getElementById('hdrOnlineUsers');
-      if (onCnt) onCnt.textContent = String(snap.connected_count ?? 1);
-      if (onWrap && Array.isArray(snap.connected_users)) {
-        onWrap.title = `Connected: ${snap.connected_users.join(', ') || 'you'}`;
-      }
-      if (snap.usb_stats) {
-        const uEl = document.getElementById('hdrUsbText');
-        if (uEl) {
-          const rs = snap.usb_stats.resends ? ` • ${snap.usb_stats.resends}r` : '';
-          uEl.textContent = `${snap.usb_stats.in_flight || 0}q • ${(snap.usb_stats.cmds_per_sec || 0).toFixed(0)}/s${rs}`;
-        }
-      }
-      const skipBtn = document.getElementById('btnSkipCooldown');
-      if (skipBtn) {
-        const inCool = snap.state === 'cooldown';
-        skipBtn.classList.toggle('hidden', !inCool);
-        skipBtn.classList.toggle('flex', inCool);
-      }
-
-      if (snap.bed_mesh) {
-        state.bedMesh = snap.bed_mesh;
-        renderBedMesh(snap.bed_mesh);
-      }
-
-      const hBtn = document.getElementById('headerConnectBtn');
-      if (hBtn) hBtn.textContent = snap.port ? `Disconnect (${snap.port})` : 'Connect';
-      if (snap.firmware) {
-        document.getElementById('headerPrinterName').textContent = snap.port ? `Kobra Neo (${snap.port})` : 'Anycubic Kobra Neo';
-      }
-
-      document.getElementById('bedClearBanner').classList.toggle('hidden', snap.state !== 'awaiting_clear');
-      if (snap.clear_prompt) document.getElementById('bedClearSubtitle').textContent = snap.clear_prompt;
-      document.getElementById('estopBanner').classList.toggle('hidden', snap.state !== 'error');
-
-      if (snap.active_job) {
-        const totalFilG = Number(((snap.active_job.filament_mm || 0) * 0.00298).toFixed(1));
-        const totalTime = snap.eta_s != null ? Math.round((snap.elapsed_s || 0) + snap.eta_s) : Math.max(1, Math.round(snap.elapsed_s || 1));
-        state.activeJob = {
-          id: snap.active_job.id,
-          name: snap.active_job.filename,
-          material: inferMaterial(snap.active_job.filename),
-          layerHeight: 0.2,
-          totalLayers: snap.total_layers || snap.active_job.total_layers || 1,
-          currentLayer: snap.current_layer || 0,
-          totalTimeSec: totalTime,
-          elapsedSec: Math.round(snap.elapsed_s || 0),
-          progressPct: snap.progress_pct || 0,
-          totalFilamentG: totalFilG || 10.0,
-          hotendTemp: state.printer.hotendTarget || 205,
-          bedTemp: state.printer.bedTarget || 60
-        };
-      } else {
-        state.activeJob = null;
-      }
-
-      if (Array.isArray(snap.queue)) {
-        state.queue = snap.queue.map(j => ({
-          id: j.id,
-          name: j.filename,
-          material: inferMaterial(j.filename),
-          estTimeSec: Math.max(300, Math.round((j.total_commands || 5000) / 14)),
-          filamentG: Number(((j.filament_mm || 0) * 0.00298).toFixed(1)),
-          layerHeight: 0.2,
-          hotendTemp: 205,
-          bedTemp: 60,
-          copies: j.repeat_count || 1,
-          completedCopies: j.completed_copies || 0,
-          status: j.status
-        }));
-      }
-
-      if (Array.isArray(snap.history)) {
-        const stMap = { done: 'Completed', failed: 'Failed', cancelled: 'Cancelled' };
-        state.history = snap.history.map(h => ({
-          id: h.id,
-          status: stMap[h.status] || 'Completed',
-          name: h.filename,
-          material: inferMaterial(h.filename),
-          durationSec: Math.max(60, Math.round((h.total_commands || 2000) / 14)),
-          filamentG: Number(((h.filament_mm || 0) * 0.00298).toFixed(1)),
-          date: h.created_at || ''
-        }));
-      }
-
-      if (Array.isArray(snap.logs) && snap.logs.length !== lastLogCount) {
-        lastLogCount = snap.logs.length;
-        state.consoleLogs = snap.logs.map(l => ({
-          ts: l.ts,
-          type: l.level === 'ERROR' ? 'ERR' : (l.level === 'WARNING' ? 'TX' : 'RX'),
-          text: l.msg,
-          isTempPoll: l.msg.includes('M105') || l.msg.includes('Heating:')
-        }));
-        renderConsole();
-      }
-
-      updateUI();
-      renderQueue();
-      if (state.activeView === 'history') renderHistory();
-      if (state.activeView === 'dashboard') {
-        drawThermalChart();
-        if (state.visualizerTab === 'plate') drawBuildPlate();
-        if (state.visualizerTab === '3d') requestDraw3D();
-      }
-
-      // Auto-load & live-follow 3D preview
-      const follow = document.getElementById('followLive')?.checked;
-      if (snap.active_job) {
-        if (follow || !loadedPreviewFile) loadPreview3D(snap.active_job.filename);
-        if (follow && preview3DData && loadedPreviewFile === snap.active_job.filename) {
-          const slider = document.getElementById('layerSlider');
-          if (slider) {
-            const maxL = parseInt(slider.max, 10) || 0;
-            slider.value = Math.min(snap.current_layer || 0, maxL);
-            onScrubLayer(false);
-          }
-        }
-      } else if (!loadedPreviewFile && Array.isArray(snap.queue) && snap.queue.length > 0) {
-        loadPreview3D(snap.queue[0].filename);
-      }
-    }
-
-    async function refreshBackendFiles() {
-      const res = await PrinterAPI.getFiles();
-      if (!res.ok || !Array.isArray(res.files)) return;
-      state.files = res.files.map((f, idx) => ({
-        id: `file-${idx}-${f.name}`,
-        name: f.name,
-        material: inferMaterial(f.name),
-        estTimeSec: Math.max(600, Math.round((f.size_mb || 1) * 1800)),
-        filamentG: Number(((f.size_mb || 1) * 8.5).toFixed(1)),
-        layerHeight: 0.2,
-        hotendTemp: 205,
-        bedTemp: 60,
-        sizeMb: f.size_mb ?? 0.5
-      }));
-      if (state.activeView === 'files') renderFileLibrary();
-      if (!loadedPreviewFile && state.files.length > 0) {
-        loadPreview3D(state.files[0].name);
-      }
-    }
-
-    function connectWebSocket() {
-      if (state.settings.simulationMode) return;
-      if (liveSocket) { try { liveSocket.close(); } catch (_) {} }
-      try {
-        liveSocket = new WebSocket(state.settings.wsUrl);
-        liveSocket.onopen = () => {
-          liveConnected = true;
-          document.getElementById('headerConnTag').textContent = 'LIVE API';
-          document.getElementById('sidebarModeTag').textContent = 'LIVE API';
-          refreshBackendFiles();
-        };
-        liveSocket.onmessage = (ev) => {
-          if (state.settings.simulationMode) return;
-          try { applyBackendSnapshot(JSON.parse(ev.data)); } catch (_) {}
-        };
-        liveSocket.onclose = () => {
-          liveConnected = false;
-          if (!state.settings.simulationMode) setTimeout(connectWebSocket, 2500);
-        };
-        liveSocket.onerror = () => {
-          if (!liveConnected && !_isHttpOrigin) {
-            state.settings.simulationMode = true;
-            document.getElementById('toggleSimMode').setAttribute('data-checked', 'true');
-            document.getElementById('headerConnTag').textContent = 'SIMULATED';
-            document.getElementById('sidebarModeTag').textContent = 'SIMULATED';
-            showToast('Backend unreachable — running in Simulation fallback mode.', 'warn');
-          }
-        };
-      } catch (_) {}
-    }
-
-    async function togglePrinterConnection() {
-      if (state.settings.simulationMode) {
-        showToast('Disable Simulation Mode in Settings to connect to hardware.', 'info');
-        return;
-      }
-      if (state.printer.status === 'Disconnected') {
-        const res = await PrinterAPI.connect();
-        if (res.ok) showToast(`Connected to printer (${res.port || 'COM3'}).`, 'success');
-      } else {
-        const res = await PrinterAPI.disconnect();
-        if (res.ok) showToast('Disconnected from printer.', 'info');
-      }
-    }
-
-    /* =========================================================================
-       2. APPLICATION STATE
-       ========================================================================= */
-    const state = {
-      activeView: 'dashboard',
-      theme: 'dark',
-      visualizerTab: '3d',
-      bedMesh: null,
-      jogStep: 10,
-      fileFilter: 'ALL',
-      fileViewMode: 'grid',
-      historyFilter: 'ALL',
-      dragSrcIndex: null,
-
-      settings: {
-        simulationMode: !_isHttpOrigin,
-        protocol: 'generic',
-        apiUrl: _defaultApiUrl,
-        wsUrl: _defaultWsUrl,
-        serialPort: 'COM3',
-        baudRate: '115200',
-        printerName: 'Anycubic Kobra Neo',
-        volX: 220,
-        volY: 220,
-        volZ: 250,
-        maxNozzle: 260,
-        maxBed: 110
-      },
-
-      printer: {
-        status: 'Printing', // Idle | Heating | Printing | Paused | Waiting for Bed Clear | Halted
-        hotendActual: 199.8,
-        hotendTarget: 200,
-        bedActual: 60.1,
-        bedTarget: 60,
-        x: 110.0,
-        y: 110.0,
-        z: 22.4,
-        zOffset: -0.05,
-        fanSpeed: 100,
-        speedOverride: 100,
-        flowOverride: 100,
-        toolpathPoints: [],
-        toolpathAngle: 0
-      },
-
-      thermalHistory: {
-        hotendActual: [],
-        hotendTarget: [],
-        bedActual: [],
-        bedTarget: []
-      },
-
-      activeJob: {
-        id: 'job-active-1',
-        name: 'benchy_0.2mm_pla.gcode',
-        material: 'PLA',
-        layerHeight: 0.2,
-        totalLayers: 248,
-        currentLayer: 112,
-        totalTimeSec: 4560, // 1h 16m
-        elapsedSec: 2052,
-        totalFilamentG: 13.8,
-        hotendTemp: 200,
-        bedTemp: 60
-      },
-
-      queueSettings: {
-        autoStart: true,
-        requireBedClear: true,
-        cooldownBeforeNext: true,
-        recalibrateG29: false,
-        paused: false
-      },
-
-      queue: [
-        {
-          id: 'q-1',
-          name: 'gridfinity_bin_2x3_pla.gcode',
-          material: 'PLA',
-          estTimeSec: 7380,
-          filamentG: 48.2,
-          layerHeight: 0.2,
-          hotendTemp: 205,
-          bedTemp: 60,
-          copies: 2
-        },
-        {
-          id: 'q-2',
-          name: 'cable_chain_x12_petg.gcode',
-          material: 'PETG',
-          estTimeSec: 9420,
-          filamentG: 62.4,
-          layerHeight: 0.2,
-          hotendTemp: 235,
-          bedTemp: 75,
-          copies: 1
-        },
-        {
-          id: 'q-3',
-          name: 'spool_holder_bearing_petg.gcode',
-          material: 'PETG',
-          estTimeSec: 5100,
-          filamentG: 37.9,
-          layerHeight: 0.16,
-          hotendTemp: 235,
-          bedTemp: 75,
-          copies: 1
-        }
-      ],
-
-      files: [
-        { id: 'f-1', name: 'benchy_0.2mm_pla.gcode', material: 'PLA', estTimeSec: 4560, filamentG: 13.8, layerHeight: 0.2, hotendTemp: 200, bedTemp: 60, sizeMb: 4.2 },
-        { id: 'f-2', name: 'cable_chain_x12_petg.gcode', material: 'PETG', estTimeSec: 9420, filamentG: 62.4, layerHeight: 0.2, hotendTemp: 235, bedTemp: 75, sizeMb: 11.8 },
-        { id: 'f-3', name: 'voron_fan_duct_abs.gcode', material: 'ABS', estTimeSec: 6840, filamentG: 41.0, layerHeight: 0.2, hotendTemp: 250, bedTemp: 100, sizeMb: 8.6 },
-        { id: 'f-4', name: 'gridfinity_bin_2x3_pla.gcode', material: 'PLA', estTimeSec: 7380, filamentG: 48.2, layerHeight: 0.2, hotendTemp: 205, bedTemp: 60, sizeMb: 9.1 },
-        { id: 'f-5', name: 'articulated_octopus_pla.gcode', material: 'PLA', estTimeSec: 11400, filamentG: 54.5, layerHeight: 0.16, hotendTemp: 200, bedTemp: 60, sizeMb: 18.4 },
-        { id: 'f-6', name: 'spool_holder_bearing_petg.gcode', material: 'PETG', estTimeSec: 5100, filamentG: 37.9, layerHeight: 0.16, hotendTemp: 235, bedTemp: 75, sizeMb: 6.3 },
-        { id: 'f-7', name: 'gopro_bumper_case_tpu.gcode', material: 'TPU', estTimeSec: 4920, filamentG: 22.1, layerHeight: 0.2, hotendTemp: 225, bedTemp: 50, sizeMb: 5.1 }
-      ],
-
-      history: [
-        { id: 'h-1', status: 'Completed', name: 'gridfinity_baseplate_4x4_pla.gcode', material: 'PLA', durationSec: 8120, filamentG: 52.4, date: '2026-12-01 18:10' },
-        { id: 'h-2', status: 'Completed', name: 'extruder_knob_petg.gcode', material: 'PETG', durationSec: 1680, filamentG: 8.2, date: '2026-12-01 14:40' },
-        { id: 'h-3', status: 'Failed', name: 'tall_vase_spiral_abs.gcode', material: 'ABS', durationSec: 3420, filamentG: 29.0, date: '2026-11-30 22:15' },
-        { id: 'h-4', status: 'Completed', name: 'benchy_0.2mm_pla.gcode', material: 'PLA', durationSec: 4510, filamentG: 13.8, date: '2026-11-30 16:05' },
-        { id: 'h-5', status: 'Cancelled', name: 'cable_chain_x12_petg.gcode', material: 'PETG', durationSec: 940, filamentG: 6.4, date: '2026-11-29 19:30' }
-      ],
-
-      consoleLogs: [],
-      commandHistory: [],
-      commandHistoryIdx: -1
-    };
-
-    /* =========================================================================
-       3. UTILITIES (Formatting, Toasts, Confirm Modal)
-       ========================================================================= */
-    function formatDuration(sec) {
-      sec = Math.max(0, Math.floor(sec));
-      const h = Math.floor(sec / 3600);
-      const m = Math.floor((sec % 3600) / 60);
-      const s = sec % 60;
-      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    }
-
-    function formatShortTime(sec) {
-      sec = Math.max(0, Math.floor(sec));
-      const h = Math.floor(sec / 3600);
-      const m = Math.floor((sec % 3600) / 60);
-      return `${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m`;
-    }
-
-    function showToast(message, type = 'info') {
-      const container = document.getElementById('toastContainer');
-      const colors = {
-        info: 'border-cyan-500/40 text-cyan-400',
-        success: 'border-emerald-500/40 text-emerald-400',
-        warn: 'border-amber-500/40 text-amber-400',
-        error: 'border-red-500/40 text-red-400'
-      };
-      const el = document.createElement('div');
-      el.className = `pointer-events-auto card px-4 py-3 text-xs font-medium flex items-center justify-between gap-3 border ${colors[type] || colors.info}`;
-      el.innerHTML = `<span style="color: var(--text-primary);">${message}</span><button onclick="this.parentElement.remove()" class="opacity-60 hover:opacity-100">&times;</button>`;
-      container.appendChild(el);
-      setTimeout(() => { if (el.parentElement) el.remove(); }, 3800);
-    }
-
-    let modalCallback = null;
-    function openConfirmModal(title, message, confirmLabel, onConfirm) {
-      document.getElementById('modalTitle').textContent = title;
-      document.getElementById('modalMessage').textContent = message;
-      const btn = document.getElementById('modalConfirmBtn');
-      btn.textContent = confirmLabel;
-      modalCallback = onConfirm;
-      btn.onclick = () => {
-        closeConfirmModal();
-        if (modalCallback) modalCallback();
-      };
-      document.getElementById('confirmModal').classList.remove('hidden');
-    }
-
-    function closeConfirmModal() {
-      document.getElementById('confirmModal').classList.add('hidden');
-    }
-
-    /* =========================================================================
-       4. NAVIGATION & THEME
-       ========================================================================= */
-    function switchView(viewId) {
-      state.activeView = viewId;
-      ['dashboard', 'queue', 'files', 'console', 'calibration', 'history', 'settings'].forEach(v => {
-        const el = document.getElementById(`view-${v}`);
-        if (el) el.classList.toggle('hidden', v !== viewId);
-      });
-
-      document.querySelectorAll('[data-nav]').forEach(btn => {
-        const active = btn.dataset.nav === viewId;
-        btn.classList.toggle('active', active);
-        btn.style.color = active ? 'var(--accent-contrast)' : 'var(--text-secondary)';
-      });
-
-      document.querySelectorAll('[data-mnav]').forEach(btn => {
-        const active = btn.dataset.mnav === viewId;
-        btn.style.color = active ? 'var(--text-primary)' : 'var(--text-muted)';
-        btn.style.fontWeight = active ? '700' : '500';
-      });
-
-      if (viewId === 'dashboard') {
-        setTimeout(() => { drawThermalChart(); drawBuildPlate(); resize3DCanvas(); requestDraw3D(); }, 30);
-      } else if (viewId === 'queue') {
-        renderQueue();
-      } else if (viewId === 'files') {
-        renderFileLibrary();
-      } else if (viewId === 'calibration') {
-        renderBedMesh(state.bedMesh);
-      } else if (viewId === 'history') {
-        renderHistory();
-      }
-    }
-
-    function toggleSidebar() {
-      document.getElementById('sidebar').classList.toggle('collapsed');
-      setTimeout(() => { drawThermalChart(); drawBuildPlate(); resize3DCanvas(); requestDraw3D(); }, 220);
-    }
-
-    const _sysDarkMQ = window.matchMedia('(prefers-color-scheme: dark)');
-    function applyThemeMode(mode) {
-      state.themeMode = mode; // 'system' | 'dark' | 'light'
-      localStorage.setItem('fq_theme_mode', mode);
-      const resolved = mode === 'system' ? (_sysDarkMQ.matches ? 'dark' : 'light') : mode;
-      state.theme = resolved;
-      document.documentElement.setAttribute('data-theme', resolved);
-      document.getElementById('themeIconSun').classList.toggle('hidden', resolved === 'dark');
-      document.getElementById('themeIconMoon').classList.toggle('hidden', resolved === 'light');
-      const lbl = document.getElementById('themeModeLabel');
-      if (lbl) lbl.textContent = mode === 'system' ? 'SYS' : (mode === 'dark' ? 'BLK' : 'WHT');
-      drawThermalChart();
-      drawBuildPlate();
-      requestDraw3D();
-      if (state.bedMesh) renderBedMesh(state.bedMesh, true);
-    }
-
-    function toggleTheme() {
-      const order = ['system', 'dark', 'light'];
-      const next = order[(order.indexOf(state.themeMode || 'system') + 1) % order.length];
-      applyThemeMode(next);
-      showToast(`Theme: ${next === 'system' ? 'System' : (next === 'dark' ? 'Black' : 'White')}`, 'info');
-    }
-
-    _sysDarkMQ.addEventListener('change', () => {
-      if ((state.themeMode || 'system') === 'system') applyThemeMode('system');
-    });
-
-    /* =========================================================================
-       5. EMERGENCY STOP & PRINTER CONTROLS
-       ========================================================================= */
-    function requestEmergencyStop() {
-      openConfirmModal(
-        'Trigger Emergency Stop (M112)?',
-        'This immediately cuts power to all heaters and stepper motors and aborts the active print.',
-        'EXECUTE M112',
-        () => executeEmergencyStop()
-      );
-    }
-
-    function executeEmergencyStop() {
-      PrinterAPI.triggerEmergencyStop();
-      state.printer.status = 'Halted';
-      state.printer.hotendTarget = 0;
-      state.printer.bedTarget = 0;
-      state.printer.fanSpeed = 0;
-      state.activeJob = null;
-      document.getElementById('estopBanner').classList.remove('hidden');
-      document.getElementById('bedClearBanner').classList.add('hidden');
-      logConsole('TX', 'M112');
-      logConsole('ERR', '!! EMERGENCY STOP TRIGGERED — Printer Halted');
-      showToast('Emergency Stop (M112) executed. Printer halted.', 'error');
-      updateUI();
-    }
-
-    function recoverFromEstop() {
-      state.printer.status = 'Idle';
-      document.getElementById('estopBanner').classList.add('hidden');
-      logConsole('TX', 'M999');
-      logConsole('OK', 'ok Firmware restarted. Printer ready.');
-      showToast('Firmware restarted. Printer is now Idle.', 'success');
-      updateUI();
-    }
-
-    function handleStartResume() {
-      if (state.printer.status === 'Halted') {
-        showToast('Restart firmware before starting a print.', 'error');
-        return;
-      }
-      if (!state.settings.simulationMode) {
-        if (state.printer.status === 'Paused') {
-          PrinterAPI.resume().then(r => { if (r.ok) showToast('Print resumed.', 'success'); });
-        } else {
-          PrinterAPI.startQueue().then(r => { if (r.ok) showToast('Queue started.', 'success'); });
-        }
-        return;
-      }
-      if (state.printer.status === 'Paused') {
-        state.printer.status = 'Printing';
-        logConsole('TX', 'M24');
-        logConsole('OK', 'ok Print resumed');
-        showToast('Print resumed.', 'success');
-      } else if (state.printer.status === 'Idle') {
-        if (state.queue.length > 0) {
-          startNextFromQueue();
-        } else {
-          showToast('Queue is empty. Add a job from Queue or File Library.', 'warn');
-        }
-      }
-      updateUI();
-    }
-
-    function handlePause() {
-      if (!state.settings.simulationMode) {
-        PrinterAPI.pause().then(r => { if (r.ok) showToast('Print paused.', 'warn'); });
-        return;
-      }
-      if (state.printer.status === 'Printing' || state.printer.status === 'Heating') {
-        state.printer.status = 'Paused';
-        logConsole('TX', 'M25');
-        logConsole('OK', 'ok Print paused');
-        showToast('Print paused.', 'warn');
-        updateUI();
-      }
-    }
-
-    function requestCancelJob() {
-      if (!state.activeJob) return;
-      openConfirmModal(
-        'Cancel Active Print?',
-        `Abort "${state.activeJob.name}"? Progress will be lost and heaters will cool down.`,
-        'Cancel Print',
-        () => {
-          if (!state.settings.simulationMode) {
-            PrinterAPI.triggerEmergencyStop().then(r => { if (r.ok) showToast('Active print cancelled.', 'warn'); });
-            return;
-          }
-          const job = state.activeJob;
-          state.history.unshift({
-            id: 'h-' + Date.now(),
-            status: 'Cancelled',
-            name: job.name,
-            material: job.material,
-            durationSec: job.elapsedSec,
-            filamentG: Number(((job.elapsedSec / job.totalTimeSec) * job.totalFilamentG).toFixed(1)),
-            date: new Date().toISOString().slice(0, 16).replace('T', ' ')
-          });
-          state.activeJob = null;
-          state.printer.status = 'Idle';
-          state.printer.hotendTarget = 0;
-          state.printer.bedTarget = 0;
-          state.printer.toolpathPoints = [];
-          logConsole('TX', 'M524');
-          logConsole('OK', 'ok Print cancelled');
-          showToast('Active print cancelled.', 'warn');
-          updateUI();
-        }
-      );
-    }
-
-    function confirmBedClear() {
-      document.getElementById('bedClearBanner').classList.add('hidden');
-      if (!state.settings.simulationMode) {
-        PrinterAPI.confirmBedClear().then(r => { if (r.ok) showToast('Bed confirmed clear — starting next job.', 'success'); });
-        return;
-      }
-      logConsole('RX', 'User confirmed build plate is clear.');
-      if (state.queue.length > 0 && !state.queueSettings.paused) {
-        startNextFromQueue();
-      } else {
-        state.printer.status = 'Idle';
-        updateUI();
-      }
-    }
-
-    function setSpeedOverride(val) {
-      const num = Math.max(10, Math.min(300, Math.round(Number(val) || 100)));
-      state.printer.speedOverride = num;
-      document.getElementById('speedOverrideVal').textContent = `${num}%`;
-      const sl = document.getElementById('speedSlider');
-      const inp = document.getElementById('speedInput');
-      if (sl) sl.value = num;
-      if (inp) inp.value = num;
-      if (!state.settings.simulationMode) { PrinterAPI.tune({ speed_pct: num }); return; }
-      sendGcodeCommand(`M220 S${num}`, true);
-    }
-
-    function handleSkipCooldown() {
-      if (!state.settings.simulationMode) {
-        PrinterAPI.skipCooldown().then(r => { if (r.ok) showToast('Cooldown skipped.', 'info'); });
-        return;
-      }
-      showToast('Cooldown skipped.', 'info');
-    }
-
-    function saveEeprom() {
-      if (!state.settings.simulationMode) {
-        PrinterAPI.sendGcode('M500').then(r => { if (r.ok) showToast('Saved settings to EEPROM (M500).', 'success'); });
-        return;
-      }
-      sendGcodeCommand('M500');
-      showToast('Saved settings to EEPROM (M500).', 'success');
-    }
-
-    function runDrySweep() {
-      if (!state.settings.simulationMode) {
-        PrinterAPI.drySweep().then(r => { if (r.ok) showToast('Running dry-sweep test...', 'info'); });
-        return;
-      }
-      showToast('Dry-sweep simulated.', 'info');
-    }
-
-    function setLinearAdvance() {
-      const k = Math.max(0, Math.min(0.5, Number(document.getElementById('linearAdvanceInput')?.value) || 0));
-      if (!state.settings.simulationMode) {
-        PrinterAPI.tune({ linear_advance_k: k }).then(r => { if (r.ok) showToast(`Linear Advance K set to ${k.toFixed(3)} (M900).`, 'success'); });
-        return;
-      }
-      sendGcodeCommand(`M900 K${k.toFixed(3)}`);
-      showToast(`Linear Advance K set to ${k.toFixed(3)}`, 'info');
-    }
-
-    function saveSweepSettings() {
-      const ej = Number(document.getElementById('ejectTempInput')?.value) || 32;
-      const sz = Number(document.getElementById('sweepZInput')?.value) || 2.0;
-      if (!state.settings.simulationMode) {
-        PrinterAPI.saveSweep(ej, sz).then(r => { if (r.ok) showToast(`Sweep updated: eject ≤ ${ej}°C, Z = ${sz} mm`, 'success'); });
-        return;
-      }
-      showToast(`Sweep updated: eject ≤ ${ej}°C, Z = ${sz} mm`, 'success');
-    }
-
-    function refreshBedMesh() {
-      if (!state.settings.simulationMode) {
-        PrinterAPI.refreshMesh().then(r => {
-          if (r.ok && r.bed_mesh) {
-            state.bedMesh = r.bed_mesh;
-            renderBedMesh(r.bed_mesh, true);
-            showToast('Bed mesh refreshed (M420 V).', 'success');
-          }
-        });
-        return;
-      }
-      showToast('Connect printer to read live M420 V bed mesh.', 'info');
-    }
-
-    function runAutoLevel() {
-      openConfirmModal(
-        'Run G29 Auto Bed Leveling?',
-        'This heats the bed to 60°C, homes all axes, probes a 5×5 mesh, and saves it with M500. Takes ~3 minutes.',
-        'Start G29',
-        () => {
-          if (!state.settings.simulationMode) {
-            PrinterAPI.autoLevel().then(r => { if (r.ok) showToast('G29 Auto-Level started...', 'info'); });
-          } else {
-            sendGcodeCommand('G29');
-          }
-        }
-      );
-    }
-
-    function paperStart() {
-      if (!state.settings.simulationMode) {
-        PrinterAPI.paperStart().then(r => { if (r.ok) showToast('Heating 60/120°C and parking at center Z=0...', 'info'); });
-      } else {
-        showToast('Paper-test start (requires connected printer).', 'info');
-      }
-    }
-
-    function paperStep(delta) {
-      if (!state.settings.simulationMode) {
-        PrinterAPI.paperStep(delta);
-      } else {
-        nudgeZOffset(delta);
-      }
-    }
-
-    function paperFinish() {
-      if (!state.settings.simulationMode) {
-        PrinterAPI.paperFinish().then(r => { if (r.ok) showToast('Z-Offset saved (M500) and nozzle lifted.', 'success'); });
-      } else {
-        saveEeprom();
-      }
-    }
-
-    function filamentAction(action) {
-      if (!state.settings.simulationMode) {
-        PrinterAPI.filament(action).then(r => { if (r.ok) showToast(`PLA ${action} started (heating to 205°C)...`, 'info'); });
-      } else {
-        showToast(`Simulated PLA ${action}.`, 'info');
-      }
-    }
-
-    function setFlowOverride(val) {
-      state.printer.flowOverride = Number(val);
-      document.getElementById('flowOverrideVal').textContent = `${val}%`;
-      if (!state.settings.simulationMode) { PrinterAPI.tune({ flow_pct: Number(val) }); return; }
-      sendGcodeCommand(`M221 S${val}`, true);
-    }
-
-    function setTempTarget(heater, val) {
-      if (state.printer.status === 'Halted') return;
-      const num = Math.max(0, Math.min(heater === 'hotend' ? state.settings.maxNozzle : state.settings.maxBed, Number(val) || 0));
-      if (heater === 'hotend') {
-        state.printer.hotendTarget = num;
-        document.getElementById('inputHotendTarget').value = num;
-        if (!state.settings.simulationMode) { PrinterAPI.tune({ hotend_target: num }); return; }
-        sendGcodeCommand(`M104 S${num}`, true);
-      } else {
-        state.printer.bedTarget = num;
-        document.getElementById('inputBedTarget').value = num;
-        if (!state.settings.simulationMode) { PrinterAPI.tune({ bed_target: num }); return; }
-        sendGcodeCommand(`M140 S${num}`, true);
-      }
-      updateUI();
-    }
-
-    function nudgeTemp(heater, delta) {
-      const current = heater === 'hotend' ? state.printer.hotendTarget : state.printer.bedTarget;
-      setTempTarget(heater, current + delta);
-    }
-
-    function applyTempPreset(hotend, bed, label) {
-      setTempTarget('hotend', hotend);
-      setTempTarget('bed', bed);
-      showToast(`Thermal preset applied: ${label} (${hotend}°C / ${bed}°C)`, 'info');
-    }
-
-    function setVisualizerTab(tab) {
-      state.visualizerTab = tab;
-      document.getElementById('visTab3D').classList.toggle('hidden', tab !== '3d');
-      document.getElementById('visTabPlate').classList.toggle('hidden', tab !== 'plate');
-      const activeCls = 'px-3 py-1.5 rounded-md text-xs font-semibold bg-cyan-500/15 text-cyan-400 transition-colors';
-      const idleCls = 'px-3 py-1.5 rounded-md text-xs font-semibold transition-colors';
-      document.getElementById('tabBtn3D').className = tab === '3d' ? activeCls : idleCls;
-      document.getElementById('tabBtnPlate').className = tab === 'plate' ? activeCls : idleCls;
-      if (tab === '3d') setTimeout(() => { resize3DCanvas(); requestDraw3D(); }, 20);
-      if (tab === 'plate') setTimeout(drawBuildPlate, 20);
-    }
-
-    function setJogStep(step) {
-      state.jogStep = step;
-      document.querySelectorAll('.step-btn').forEach(btn => {
-        const active = Number(btn.dataset.step) === step;
-        btn.className = active
-          ? 'step-btn px-2 py-1 rounded bg-cyan-500/20 text-cyan-400 font-semibold transition-colors'
-          : 'step-btn px-2 py-1 rounded transition-colors';
-      });
-    }
-
-    function jogAxis(axis, dir) {
-      if (state.printer.status === 'Halted') return;
-      const delta = state.jogStep * dir;
-      if (!state.settings.simulationMode) {
-        PrinterAPI.jog(axis, delta, axis === 'Z' ? 600 : 1800);
-        return;
-      }
-      if (axis === 'X') state.printer.x = Math.max(0, Math.min(state.settings.volX, state.printer.x + delta));
-      if (axis === 'Y') state.printer.y = Math.max(0, Math.min(state.settings.volY, state.printer.y + delta));
-      if (axis === 'Z') state.printer.z = Math.max(0, Math.min(state.settings.volZ, state.printer.z + delta));
-      sendGcodeCommand(`G91 ; G1 ${axis}${delta.toFixed(1)} F3000 ; G90`, true);
-      updateUI();
-      drawBuildPlate();
-    }
-
-    function homeAxes(which) {
-      if (state.printer.status === 'Halted') return;
-      if (!state.settings.simulationMode) {
-        PrinterAPI.sendGcode(which === 'ALL' ? 'G28' : `G28 ${which}`);
-        showToast(`Homing ${which} axes...`, 'info');
-        return;
-      }
-      if (which === 'ALL' || which === 'XY') { state.printer.x = 0; state.printer.y = 0; }
-      if (which === 'ALL' || which === 'Z') { state.printer.z = 0; }
-      sendGcodeCommand(which === 'ALL' ? 'G28' : `G28 ${which}`);
-      showToast(`Homing ${which} axes...`, 'info');
-      updateUI();
-      drawBuildPlate();
-    }
-
-    function nudgeZOffset(delta) {
-      state.printer.zOffset = Number((state.printer.zOffset + delta).toFixed(2));
-      document.getElementById('zOffsetDisplay').textContent = `${state.printer.zOffset >= 0 ? '+' : ''}${state.printer.zOffset.toFixed(2)} mm`;
-      if (!state.settings.simulationMode) { PrinterAPI.tune({ babystep_z: delta }); return; }
-      sendGcodeCommand(`M290 Z${delta.toFixed(2)}`, true);
-    }
-
-    function extrudeFilament(dir) {
-      if (state.printer.hotendActual < 170) {
-        showToast('Cold extrusion prevented! Heat hotend above 170°C first.', 'warn');
-        logConsole('ERR', 'echo: cold extrusion prevented');
-        return;
-      }
-      const len = Number(document.getElementById('extrudeLen').value) || 10;
-      const rate = (Number(document.getElementById('extrudeRate').value) || 5) * 60;
-      const eVal = dir * len;
-      if (!state.settings.simulationMode) {
-        PrinterAPI.jog('E', eVal, rate);
-        showToast(`${dir > 0 ? 'Extruding' : 'Retracting'} ${len}mm filament`, 'info');
-        return;
-      }
-      sendGcodeCommand(`G91 ; G1 E${eVal} F${rate} ; G90`);
-      showToast(`${dir > 0 ? 'Extruding' : 'Retracting'} ${len}mm filament`, 'info');
-    }
-
-    function setFanSpeed(pct) {
-      state.printer.fanSpeed = Number(pct);
-      document.getElementById('fanSlider').value = pct;
-      document.getElementById('fanSpeedVal').textContent = `${pct}%`;
-      if (!state.settings.simulationMode) { PrinterAPI.tune({ fan_pct: Number(pct) }); return; }
-      const sVal = Math.round((pct / 100) * 255);
-      sendGcodeCommand(pct == 0 ? 'M107' : `M106 S${sVal}`, true);
-    }
-
-    /* =========================================================================
-       6. PRINT QUEUE MANAGEMENT & G-CODE PARSING
-       ========================================================================= */
-    function renderQueue() {
-      const container = document.getElementById('queueListContainer');
-      const totalJobs = state.queue.reduce((acc, q) => acc + q.copies, 0);
-      const totalTime = state.queue.reduce((acc, q) => acc + q.estTimeSec * q.copies, 0);
-      const totalFil = state.queue.reduce((acc, q) => acc + q.filamentG * q.copies, 0);
-
-      document.getElementById('qStatCount').textContent = totalJobs;
-      document.getElementById('sidebarQueueBadge').textContent = totalJobs;
-      document.getElementById('qStatTime').textContent = formatShortTime(totalTime);
-      document.getElementById('qStatFilament').textContent = `${totalFil.toFixed(1)} g`;
-      document.getElementById('qStatStatus').textContent = state.queueSettings.paused
-        ? 'PAUSED'
-        : (state.queueSettings.autoStart ? 'AUTO-ADVANCE' : 'MANUAL');
-      document.getElementById('qStatStatus').className = `text-lg font-bold font-mono mt-1.5 ${state.queueSettings.paused ? 'text-amber-400' : 'text-emerald-400'}`;
-      document.getElementById('btnQueuePauseResume').textContent = state.queueSettings.paused ? 'Resume Queue' : 'Pause Queue';
-
-      if (state.queue.length === 0) {
-        container.innerHTML = `<div class="p-8 text-center text-xs" style="color: var(--text-muted);">No jobs in queue. Drop a <span class="font-mono">.gcode</span> file above or add from the File Library.</div>`;
-        return;
-      }
-
-      container.innerHTML = state.queue.map((job, idx) => `
-        <div class="queue-item surface p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-grab active:cursor-grabbing"
-             draggable="true"
-             ondragstart="handleQueueDragStart(event, ${idx})"
-             ondragover="handleQueueDragOver(event)"
-             ondragleave="handleQueueDragLeave(event)"
-             ondrop="handleQueueDrop(event, ${idx})"
-             ondragend="handleQueueDragEnd(event)">
-          <div class="flex items-start sm:items-center gap-3 min-w-0">
-            <div class="font-mono text-xs font-bold px-2 py-1 rounded bg-cyan-500/15 text-cyan-400 shrink-0">#${idx + 1}</div>
-            <div class="min-w-0">
-              <div class="flex items-center gap-2 flex-wrap">
-                <button type="button" onclick="previewFileIn3D('${job.name.replace(/'/g, "\\'")}')" class="font-mono text-xs sm:text-sm font-semibold truncate hover:underline text-left" title="Inspect in 3D Toolpath Visualizer">${job.name}</button>
-                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10">${job.material}</span>
-              </div>
-              <div class="text-[11px] font-mono tabular-nums mt-1 flex flex-wrap gap-x-3 gap-y-0.5" style="color: var(--text-muted);">
-                <span>⏱ ${formatShortTime(job.estTimeSec)}</span>
-                <span>🧵 ${job.filamentG}g</span>
-                <span>↕ ${job.layerHeight}mm</span>
-                <span>🔥 ${job.hotendTemp}°/${job.bedTemp}°</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-            <!-- Copies Stepper -->
-            <div class="flex items-center border rounded-md overflow-hidden font-mono text-xs" style="border-color: var(--border-subtle);">
-              <button onclick="updateQueueCopies(${idx}, -1)" class="px-2 py-1 hover:bg-white/5">-</button>
-              <span class="px-2 py-1 font-semibold">x${job.copies}</span>
-              <button onclick="updateQueueCopies(${idx}, 1)" class="px-2 py-1 hover:bg-white/5">+</button>
-            </div>
-            <button onclick="moveQueueItem(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="Move Up" class="surface-btn p-1.5 text-xs">↑</button>
-            <button onclick="moveQueueItem(${idx}, 1)" ${idx === state.queue.length - 1 ? 'disabled' : ''} title="Move Down" class="surface-btn p-1.5 text-xs">↓</button>
-            <button onclick="moveQueueToTop(${idx})" ${idx === 0 ? 'disabled' : ''} title="Print Next" class="surface-btn px-2 py-1.5 text-[11px] font-medium">Next</button>
-            <button onclick="startQueueItemNow(${idx})" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold">Start</button>
-            <button onclick="removeQueueItem(${idx})" title="Remove" class="surface-btn p-1.5 text-red-400 hover:border-red-500/40">&times;</button>
-          </div>
-        </div>
-      `).join('');
-    }
-
-    function handleQueueDragStart(e, idx) {
-      state.dragSrcIndex = idx;
-      e.currentTarget.classList.add('dragging');
-      e.dataTransfer.effectAllowed = 'move';
-    }
-    function handleQueueDragOver(e) {
-      e.preventDefault();
-      e.currentTarget.classList.add('drag-over');
-    }
-    function handleQueueDragLeave(e) {
-      e.currentTarget.classList.remove('drag-over');
-    }
-    function handleQueueDrop(e, targetIdx) {
-      e.preventDefault();
-      e.currentTarget.classList.remove('drag-over');
-      if (state.dragSrcIndex === null || state.dragSrcIndex === targetIdx) return;
-      const [moved] = state.queue.splice(state.dragSrcIndex, 1);
-      state.queue.splice(targetIdx, 0, moved);
-      state.dragSrcIndex = null;
-      if (!state.settings.simulationMode) PrinterAPI.reorderQueue(state.queue.map(j => j.id));
-      renderQueue();
-    }
-    function handleQueueDragEnd(e) {
-      e.currentTarget.classList.remove('dragging');
-    }
-
-    function moveQueueItem(idx, delta) {
-      const target = idx + delta;
-      if (target < 0 || target >= state.queue.length) return;
-      const job = state.queue[idx];
-      if (!state.settings.simulationMode) { PrinterAPI.moveQueueItem(job.id, delta); return; }
-      const [item] = state.queue.splice(idx, 1);
-      state.queue.splice(target, 0, item);
-      renderQueue();
-    }
-
-    function moveQueueToTop(idx) {
-      const job = state.queue[idx];
-      if (!state.settings.simulationMode) {
-        PrinterAPI.moveQueueToTop(job.id);
-        showToast(`Moved "${job.name}" to top of queue.`, 'info');
-        return;
-      }
-      const [item] = state.queue.splice(idx, 1);
-      state.queue.unshift(item);
-      showToast(`Moved "${item.name}" to top of queue.`, 'info');
-      renderQueue();
-    }
-
-    function updateQueueCopies(idx, delta) {
-      const job = state.queue[idx];
-      if (!state.settings.simulationMode) { PrinterAPI.updateQueueQty(job.id, delta); return; }
-      state.queue[idx].copies = Math.max(1, Math.min(99, state.queue[idx].copies + delta));
-      renderQueue();
-    }
-
-    function removeQueueItem(idx) {
-      const job = state.queue[idx];
-      if (!state.settings.simulationMode) {
-        PrinterAPI.removeQueueItem(job.id).then(r => { if (r.ok) showToast(`Removed "${job.name}" from queue.`, 'info'); });
-        return;
-      }
-      const [removed] = state.queue.splice(idx, 1);
-      showToast(`Removed "${removed.name}" from queue.`, 'info');
-      renderQueue();
-    }
-
-    function clearCompletedQueue() {
-      showToast('Completed queue markers cleared.', 'info');
-    }
-
-    function toggleQueueSetting(key) {
-      state.queueSettings[key] = !state.queueSettings[key];
-      const map = { autoStart: 'toggleAutoStart', requireBedClear: 'toggleBedClear', cooldownBeforeNext: 'toggleCooldown', recalibrateG29: 'toggleRecalG29' };
-      const el = document.getElementById(map[key]);
-      if (el) el.setAttribute('data-checked', String(state.queueSettings[key]));
-      if (!state.settings.simulationMode) {
-        if (key === 'requireBedClear') PrinterAPI.saveOptions({ auto_push: !state.queueSettings.requireBedClear });
-        if (key === 'recalibrateG29') PrinterAPI.saveOptions({ recalibrate_g29: state.queueSettings.recalibrateG29 });
-      }
-      renderQueue();
-    }
-
-    function toggleQueuePaused() {
-      state.queueSettings.paused = !state.queueSettings.paused;
-      if (!state.settings.simulationMode) {
-        PrinterAPI.saveOptions({ pause_after_job: state.queueSettings.paused });
-      }
-      showToast(state.queueSettings.paused ? 'Queue will pause after current job.' : 'Print queue resumed.', 'info');
-      renderQueue();
-    }
-
-    function startJobObject(job) {
-      state.activeJob = {
-        id: 'active-' + Date.now(),
-        name: job.name,
-        material: job.material,
-        layerHeight: job.layerHeight || 0.2,
-        totalLayers: Math.max(40, Math.round((job.estTimeSec || 3600) / 22)),
-        currentLayer: 1,
-        totalTimeSec: job.estTimeSec || 3600,
-        elapsedSec: 0,
-        totalFilamentG: job.filamentG || 20,
-        hotendTemp: job.hotendTemp || 200,
-        bedTemp: job.bedTemp || 60
-      };
-      state.printer.hotendTarget = state.activeJob.hotendTemp;
-      state.printer.bedTarget = state.activeJob.bedTemp;
-      state.printer.status = 'Heating';
-      state.printer.toolpathPoints = [];
-      document.getElementById('bedClearBanner').classList.add('hidden');
-      logConsole('TX', `M23 ${job.name}`);
-      logConsole('TX', 'M24');
-      logConsole('OK', `ok Started print job: ${job.name}`);
-      showToast(`Started "${job.name}"`, 'success');
-      updateUI();
-      renderQueue();
-    }
-
-    function startQueueItemNow(idx) {
-      if (state.printer.status === 'Halted') {
-        showToast('Printer is halted. Restart firmware first.', 'error');
-        return;
-      }
-      const item = state.queue[idx];
-      if (!state.settings.simulationMode) {
-        PrinterAPI.moveQueueToTop(item.id).then(() => PrinterAPI.startQueue());
-        showToast(`Starting "${item.name}"...`, 'success');
-        switchView('dashboard');
-        return;
-      }
-      if (item.copies > 1) {
-        item.copies -= 1;
-      } else {
-        state.queue.splice(idx, 1);
-      }
-      startJobObject(item);
-      switchView('dashboard');
-    }
-
-    function startNextFromQueue() {
-      if (!state.settings.simulationMode) { PrinterAPI.startQueue(); return; }
-      if (state.queue.length === 0) {
-        showToast('No jobs in queue.', 'warn');
-        return;
-      }
-      startQueueItemNow(0);
-    }
-
-    function addDemoJobToQueue() {
-      const sample = state.files[Math.floor(Math.random() * state.files.length)];
-      if (!sample) return;
-      if (!state.settings.simulationMode) {
-        PrinterAPI.queueExisting(sample.name, 1).then(r => { if (r.ok) showToast(`Added "${sample.name}" to queue.`, 'success'); });
-        return;
-      }
-      state.queue.push({
-        id: 'q-' + Date.now(),
-        name: sample.name,
-        material: sample.material,
-        estTimeSec: sample.estTimeSec,
-        filamentG: sample.filamentG,
-        layerHeight: sample.layerHeight,
-        hotendTemp: sample.hotendTemp,
-        bedTemp: sample.bedTemp,
-        copies: 1
-      });
-      showToast(`Added "${sample.name}" to queue.`, 'success');
-      renderQueue();
-    }
-
-    function handleGcodeFiles(fileList) {
-      Array.from(fileList).forEach(file => {
-        if (!state.settings.simulationMode) {
-          PrinterAPI.uploadFile(file, 1, false).then(r => {
-            if (r.ok) {
-              showToast(`Uploaded & queued "${file.name}"`, 'success');
-              refreshBackendFiles();
-            }
-          });
-          return;
-        }
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const text = (e.target.result || '').slice(0, 8000);
-          const timeMatch = text.match(/;TIME:(\d+)/i);
-          const hotendMatch = text.match(/M104 S(\d+)/i) || text.match(/M109 S(\d+)/i);
-          const bedMatch = text.match(/M140 S(\d+)/i) || text.match(/M190 S(\d+)/i);
-          const layerMatch = text.match(/;Layer height:\s*([\d.]+)/i);
-
-          const job = {
-            id: 'q-' + Date.now() + Math.random(),
-            name: file.name,
-            material: file.name.toLowerCase().includes('petg') ? 'PETG' : (file.name.toLowerCase().includes('abs') ? 'ABS' : 'PLA'),
-            estTimeSec: timeMatch ? Number(timeMatch[1]) : 4200,
-            filamentG: Number((file.size / 180000).toFixed(1)) || 18.5,
-            layerHeight: layerMatch ? Number(layerMatch[1]) : 0.2,
-            hotendTemp: hotendMatch ? Number(hotendMatch[1]) : 205,
-            bedTemp: bedMatch ? Number(bedMatch[1]) : 60,
-            copies: 1
-          };
-          state.queue.push(job);
-          state.files.unshift({ ...job, sizeMb: Number((file.size / (1024 * 1024)).toFixed(2)) || 1.2 });
-          showToast(`Parsed & queued "${file.name}"`, 'success');
-          renderQueue();
-        };
-        reader.readAsText(file);
-      });
-    }
-
-    /* =========================================================================
-       7. FILE LIBRARY VIEW
-       ========================================================================= */
-    function setFileFilter(mat) {
-      state.fileFilter = mat;
-      document.querySelectorAll('.mat-pill').forEach(btn => {
-        const active = btn.dataset.mat === mat;
-        btn.className = active ? 'mat-pill px-2.5 py-1 rounded bg-cyan-500/20 text-cyan-400 font-semibold' : 'mat-pill px-2.5 py-1 rounded';
-      });
-      renderFileLibrary();
-    }
-
-    function setFileViewMode(mode) {
-      state.fileViewMode = mode;
-      document.getElementById('btnViewGrid').className = mode === 'grid' ? 'p-1.5 rounded bg-cyan-500/20 text-cyan-400' : 'p-1.5 rounded';
-      document.getElementById('btnViewList').className = mode === 'list' ? 'p-1.5 rounded bg-cyan-500/20 text-cyan-400' : 'p-1.5 rounded';
-      renderFileLibrary();
-    }
-
-    function renderFileLibrary() {
-      const q = (document.getElementById('fileSearchInput').value || '').toLowerCase();
-      const filtered = state.files.filter(f =>
-        (state.fileFilter === 'ALL' || f.material === state.fileFilter) &&
-        f.name.toLowerCase().includes(q)
-      );
-
-      const container = document.getElementById('fileLibraryContainer');
-      container.className = state.fileViewMode === 'grid'
-        ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4'
-        : 'flex flex-col gap-2.5';
-
-      container.innerHTML = filtered.map(f => `
-        <div class="card p-4 flex ${state.fileViewMode === 'list' ? 'flex-col sm:flex-row sm:items-center justify-between' : 'flex-col justify-between'} gap-3">
-          <div class="min-w-0">
-            <div class="flex items-center gap-2">
-              <button type="button" onclick="previewFileIn3D('${f.name.replace(/'/g, "\\'")}')" class="font-mono text-xs font-semibold truncate hover:underline text-left" title="Inspect in 3D Toolpath Visualizer">${f.name}</button>
-              <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400 shrink-0">${f.material}</span>
-            </div>
-            <div class="text-[11px] font-mono tabular-nums mt-1.5 flex flex-wrap gap-x-3 gap-y-1" style="color: var(--text-muted);">
-              <span>⏱ ${formatShortTime(f.estTimeSec)}</span>
-              <span>🧵 ${f.filamentG}g</span>
-              <span>🔥 ${f.hotendTemp}°/${f.bedTemp}°</span>
-              <span>💾 ${f.sizeMb} MB</span>
-            </div>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <button onclick="previewFileIn3D('${f.name.replace(/'/g, "\\'")}')" class="surface-btn px-2.5 py-1.5 text-xs font-mono font-semibold" title="Preview 3D Toolpath">3D</button>
-            <button onclick="queueFileById('${f.id}')" class="surface-btn px-3 py-1.5 text-xs font-semibold text-cyan-400">+ Queue</button>
-            <button onclick="printFileNowById('${f.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Print Now</button>
-            <button onclick="deleteFileById('${f.id}')" class="surface-btn px-2.5 py-1.5 text-xs text-red-400 hover:border-red-500/40">&times;</button>
-          </div>
-        </div>
-      `).join('');
-    }
-
-    function queueFileById(id) {
-      const f = state.files.find(x => x.id === id);
-      if (!f) return;
-      if (!state.settings.simulationMode) {
-        PrinterAPI.queueExisting(f.name, 1).then(r => { if (r.ok) showToast(`Added "${f.name}" to queue.`, 'success'); });
-        return;
-      }
-      state.queue.push({ ...f, id: 'q-' + Date.now(), copies: 1 });
-      showToast(`Added "${f.name}" to queue.`, 'success');
-      renderQueue();
-    }
-
-    function printFileNowById(id) {
-      const f = state.files.find(x => x.id === id);
-      if (!f) return;
-      if (!state.settings.simulationMode) {
-        PrinterAPI.queueExisting(f.name, 1).then(r => {
-          if (r.ok && r.job) PrinterAPI.moveQueueToTop(r.job.id).then(() => PrinterAPI.startQueue());
-        });
-        showToast(`Starting "${f.name}"...`, 'success');
-        switchView('dashboard');
-        return;
-      }
-      startJobObject(f);
-      switchView('dashboard');
-    }
-
-    function deleteFileById(id) {
-      const f = state.files.find(x => x.id === id);
-      if (!state.settings.simulationMode && f) {
-        PrinterAPI.deleteFile(f.name).then(r => {
-          if (r.ok) { refreshBackendFiles(); showToast(`Deleted "${f.name}".`, 'info'); }
-        });
-        return;
-      }
-      state.files = state.files.filter(x => x.id !== id);
-      renderFileLibrary();
-      showToast('File deleted from library.', 'info');
-    }
-
-    /* =========================================================================
-       8. CONSOLE & MACROS
-       ========================================================================= */
-    function logConsole(type, text, isTempPoll = false) {
-      const ts = new Date().toTimeString().slice(0, 8);
-      state.consoleLogs.push({ ts, type, text, isTempPoll });
-      if (state.consoleLogs.length > 250) state.consoleLogs.shift();
-      renderConsole();
-    }
-
-    function renderConsole() {
-      const hidePoll = document.getElementById('filterTempPoll').checked;
-      const out = document.getElementById('consoleOutput');
-      const colors = { TX: 'text-cyan-400', RX: 'text-slate-300', OK: 'text-emerald-400', ERR: 'text-red-400' };
-      out.innerHTML = state.consoleLogs
-        .filter(l => !hidePoll || !l.isTempPoll)
-        .map(l => `<div><span class="text-slate-500">[${l.ts}]</span> <span class="font-bold ${colors[l.type] || ''}">${l.type}</span> <span class="${l.type === 'ERR' ? 'text-red-300' : ''}">${l.text}</span></div>`)
-        .join('');
-      out.scrollTop = out.scrollHeight;
-    }
-
-    function clearConsole() {
-      state.consoleLogs = [];
-      renderConsole();
-    }
-
-    function sendGcodeCommand(rawCmd, silent = false) {
-      const cmd = rawCmd.trim().toUpperCase();
-      if (!cmd) return;
-      PrinterAPI.sendGcode(cmd);
-      logConsole('TX', cmd);
-
-      // Parse common G-codes to update simulated printer state
-      if (cmd.startsWith('M112')) { executeEmergencyStop(); return; }
-      if (cmd.startsWith('M999')) { recoverFromEstop(); return; }
-      if (cmd.startsWith('G28')) { state.printer.x = 0; state.printer.y = 0; state.printer.z = 0; logConsole('OK', 'ok Homing complete'); }
-      else if (cmd.startsWith('M104') || cmd.startsWith('M109')) {
-        const m = cmd.match(/S(\d+)/);
-        if (m) { state.printer.hotendTarget = Number(m[1]); document.getElementById('inputHotendTarget').value = m[1]; }
-        logConsole('OK', `ok Hotend target set to ${state.printer.hotendTarget}°C`);
-      } else if (cmd.startsWith('M140') || cmd.startsWith('M190')) {
-        const m = cmd.match(/S(\d+)/);
-        if (m) { state.printer.bedTarget = Number(m[1]); document.getElementById('inputBedTarget').value = m[1]; }
-        logConsole('OK', `ok Bed target set to ${state.printer.bedTarget}°C`);
-      } else if (cmd.startsWith('M106')) {
-        const m = cmd.match(/S(\d+)/);
-        const pct = m ? Math.round((Number(m[1]) / 255) * 100) : 100;
-        state.printer.fanSpeed = pct;
-        document.getElementById('fanSlider').value = pct;
-        document.getElementById('fanSpeedVal').textContent = `${pct}%`;
-        logConsole('OK', `ok Fan speed ${pct}%`);
-      } else if (cmd.startsWith('M107')) {
-        state.printer.fanSpeed = 0;
-        document.getElementById('fanSlider').value = 0;
-        document.getElementById('fanSpeedVal').textContent = '0%';
-        logConsole('OK', 'ok Fan off');
-      } else {
-        logConsole('OK', 'ok');
-      }
-      if (!silent) updateUI();
-    }
-
-    function handleConsoleSubmit(e) {
-      e.preventDefault();
-      const input = document.getElementById('consoleInput');
-      const cmd = input.value.trim();
-      if (!cmd) return;
-      state.commandHistory.unshift(cmd);
-      state.commandHistoryIdx = -1;
-      sendGcodeCommand(cmd);
-      input.value = '';
-    }
-
-    function handleConsoleKeydown(e) {
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        if (state.commandHistoryIdx < state.commandHistory.length - 1) {
-          state.commandHistoryIdx++;
-          e.target.value = state.commandHistory[state.commandHistoryIdx];
-        }
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        if (state.commandHistoryIdx > 0) {
-          state.commandHistoryIdx--;
-          e.target.value = state.commandHistory[state.commandHistoryIdx];
-        } else {
-          state.commandHistoryIdx = -1;
-          e.target.value = '';
-        }
-      }
-    }
-
-    function runMacro(label, gcode) {
-      sendGcodeCommand(gcode);
-      showToast(`Macro executed: ${label} (${gcode})`, 'info');
-    }
-
-    /* =========================================================================
-       9. HISTORY & SETTINGS
-       ========================================================================= */
-    function setHistoryFilter(f) {
-      state.historyFilter = f;
-      document.querySelectorAll('.hfilter-btn').forEach(btn => {
-        const active = btn.dataset.hfilter === f;
-        btn.className = active ? 'hfilter-btn px-2.5 py-1 rounded bg-cyan-500/20 text-cyan-400 font-semibold' : 'hfilter-btn px-2.5 py-1 rounded';
-      });
-      renderHistory();
-    }
-
-    function renderHistory() {
-      const rows = state.history.filter(h => state.historyFilter === 'ALL' || h.status === state.historyFilter);
-      const badgeMap = {
-        Completed: 'bg-emerald-500/15 text-emerald-400',
-        Failed: 'bg-red-500/15 text-red-400',
-        Cancelled: 'bg-amber-500/15 text-amber-400'
-      };
-      document.getElementById('historyTableBody').innerHTML = rows.map(h => `
-        <tr class="hover:bg-white/[0.02]">
-          <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded text-[11px] font-semibold ${badgeMap[h.status]}">${h.status}</span></td>
-          <td class="py-2.5 px-3 font-semibold">${h.name}</td>
-          <td class="py-2.5 px-3">${h.material}</td>
-          <td class="py-2.5 px-3">${formatDuration(h.durationSec)}</td>
-          <td class="py-2.5 px-3">${h.filamentG} g</td>
-          <td class="py-2.5 px-3" style="color: var(--text-muted);">${h.date}</td>
-          <td class="py-2.5 px-3 text-right">
-            <button onclick="requeueHistoryItem('${h.id}')" class="surface-btn px-2.5 py-1 text-[11px] text-cyan-400 font-sans font-semibold">Re-queue</button>
-          </td>
-        </tr>
-      `).join('');
-    }
-
-    function requeueHistoryItem(id) {
-      const h = state.history.find(x => x.id === id);
-      if (!h) return;
-      if (!state.settings.simulationMode) {
-        PrinterAPI.requeueHistory(h.id).then(r => { if (r.ok) showToast(`Re-queued "${h.name}".`, 'success'); });
-        return;
-      }
-      state.queue.push({
-        id: 'q-' + Date.now(),
-        name: h.name,
-        material: h.material,
-        estTimeSec: h.durationSec || 3600,
-        filamentG: h.filamentG || 20,
-        layerHeight: 0.2,
-        hotendTemp: h.material === 'PETG' ? 235 : (h.material === 'ABS' ? 250 : 200),
-        bedTemp: h.material === 'PETG' ? 75 : (h.material === 'ABS' ? 100 : 60),
-        copies: 1
-      });
-      showToast(`Re-queued "${h.name}".`, 'success');
-      renderQueue();
-    }
-
-    function toggleSimulationMode() {
-      state.settings.simulationMode = !state.settings.simulationMode;
-      document.getElementById('toggleSimMode').setAttribute('data-checked', String(state.settings.simulationMode));
-      document.getElementById('headerConnTag').textContent = state.settings.simulationMode ? 'SIMULATED' : 'LIVE API';
-      document.getElementById('sidebarModeTag').textContent = state.settings.simulationMode ? 'SIMULATED' : 'LIVE API';
-      if (state.settings.simulationMode) {
-        if (liveSocket) { try { liveSocket.close(); } catch (_) {} liveSocket = null; }
-      } else {
-        connectWebSocket();
-      }
-      showToast(`Simulation Mode ${state.settings.simulationMode ? 'Enabled' : 'Disabled (Live API)'}`, 'info');
-    }
-
-    function saveSettings() {
-      state.settings.protocol = document.getElementById('setProtocol').value;
-      state.settings.apiUrl = document.getElementById('setApiUrl').value;
-      state.settings.wsUrl = document.getElementById('setWsUrl').value;
-      state.settings.serialPort = document.getElementById('setSerialPort').value;
-      state.settings.baudRate = document.getElementById('setBaudRate').value;
-      state.settings.printerName = document.getElementById('setPrinterName').value || 'Generic FDM Printer';
-      state.settings.volX = Number(document.getElementById('setVolX').value) || 220;
-      state.settings.volY = Number(document.getElementById('setVolY').value) || 220;
-      state.settings.volZ = Number(document.getElementById('setVolZ').value) || 250;
-      state.settings.maxNozzle = Number(document.getElementById('setMaxNozzle').value) || 260;
-      state.settings.maxBed = Number(document.getElementById('setMaxBed').value) || 110;
-
-      document.getElementById('headerPrinterName').textContent = state.settings.printerName;
-      document.getElementById('plateVolumeLabel').textContent = `${state.settings.volX} × ${state.settings.volY} mm`;
-      showToast('Printer & API settings saved.', 'success');
-      drawBuildPlate();
-    }
-
-    /* =========================================================================
-       10. CANVAS RENDERERS (Thermal Chart + 2D Build Plate)
-       ========================================================================= */
-    function drawThermalChart() {
-      const canvas = document.getElementById('thermalCanvas');
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
-      const ctx = canvas.getContext('2d');
-      ctx.scale(dpr, dpr);
-
-      const w = rect.width, h = rect.height;
-      const padL = 32, padR = 8, padT = 10, padB = 16;
-      const plotW = w - padL - padR;
-      const plotH = h - padT - padB;
-      const maxTemp = 280;
-
-      ctx.clearRect(0, 0, w, h);
-
-      // Horizontal Gridlines
-      ctx.font = '10px JetBrains Mono, monospace';
-      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--text-muted');
-      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--grid-line');
-      ctx.lineWidth = 1;
-      [0, 70, 140, 210, 280].forEach(t => {
-        const y = padT + plotH - (t / maxTemp) * plotH;
-        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
-        ctx.fillText(`${t}°`, 4, y + 3);
-      });
-
-      const drawSeries = (data, color, dashed = false) => {
-        if (data.length < 2) return;
-        ctx.save();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = dashed ? 1.25 : 2;
-        if (dashed) ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        data.forEach((val, i) => {
-          const x = padL + (i / 59) * plotW;
-          const y = padT + plotH - (Math.min(maxTemp, val) / maxTemp) * plotH;
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-        ctx.restore();
-      };
-
-      const cs = getComputedStyle(document.documentElement);
-      const fg = cs.getPropertyValue('--text-primary').trim() || '#ffffff';
-      const muted = cs.getPropertyValue('--text-muted').trim() || '#737373';
-      drawSeries(state.thermalHistory.hotendTarget, muted, true);
-      drawSeries(state.thermalHistory.bedTarget, muted, true);
-      drawSeries(state.thermalHistory.hotendActual, fg, false);
-      drawSeries(state.thermalHistory.bedActual, muted, false);
-    }
-
-    function drawBuildPlate() {
-      const canvas = document.getElementById('plateCanvas');
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
-      const ctx = canvas.getContext('2d');
-      ctx.scale(dpr, dpr);
-
-      const w = rect.width, h = rect.height;
-      const size = Math.min(w, h) - 24;
-      const ox = (w - size) / 2;
-      const oy = (h - size) / 2;
-
-      ctx.clearRect(0, 0, w, h);
-
-      // Build plate border
-      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--grid-major');
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(ox, oy, size, size);
-
-      // 10x10 Grid
-      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--grid-line');
-      ctx.lineWidth = 1;
-      for (let i = 1; i < 10; i++) {
-        const pos = (size / 10) * i;
-        ctx.beginPath(); ctx.moveTo(ox + pos, oy); ctx.lineTo(ox + pos, oy + size); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(ox, oy + pos); ctx.lineTo(ox + size, oy + pos); ctx.stroke();
-      }
-
-      const cs = getComputedStyle(document.documentElement);
-      const fg = cs.getPropertyValue('--text-primary').trim() || '#ffffff';
-      const muted = cs.getPropertyValue('--text-muted').trim() || '#737373';
-
-      // Extruded Toolpath
-      const pts = state.printer.toolpathPoints;
-      if (pts.length > 1) {
-        ctx.beginPath();
-        ctx.strokeStyle = fg;
-        ctx.lineWidth = 2;
-        pts.forEach((p, idx) => {
-          const px = ox + (p.x / state.settings.volX) * size;
-          const py = oy + size - (p.y / state.settings.volY) * size;
-          if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        });
-        ctx.stroke();
-      }
-
-      // Nozzle Crosshair
-      const nx = ox + (state.printer.x / state.settings.volX) * size;
-      const ny = oy + size - (state.printer.y / state.settings.volY) * size;
-      ctx.strokeStyle = muted;
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(nx - 10, ny); ctx.lineTo(nx + 10, ny); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(nx, ny - 10); ctx.lineTo(nx, ny + 10); ctx.stroke();
-
-      ctx.fillStyle = fg;
-      ctx.beginPath(); ctx.arc(nx, ny, 4.5, 0, Math.PI * 2); ctx.fill();
-    }
-
-    /* =========================================================================
-       10B. INTERACTIVE 3D G-CODE TOOLPATH RENDERER & BED MESH HEATMAP
-       ========================================================================= */
-    let preview3DData = null;
-    let loadedPreviewFile = null;
-    let raf3DPending = false;
-    let lastMeshSig = '';
-    const cam3D = { yaw: -0.68, pitch: 0.56, zoom: 1.45, panX: 0, panY: 0, tx: 110, ty: 110, tz: 10 };
-    const pointers3D = new Map();
-    let lastPinchDist3D = 0;
-    let lastPinchMid3D = null;
-    let lastDragPt3D = null;
-
-    function requestDraw3D() {
-      if (raf3DPending) return;
-      raf3DPending = true;
-      requestAnimationFrame(() => { raf3DPending = false; draw3D(); });
-    }
-
-    function resize3DCanvas() {
-      const c = document.getElementById('view3d');
-      if (!c) return;
-      const rect = c.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      const dpr = window.devicePixelRatio || 1;
-      const nw = Math.round(rect.width * dpr);
-      const nh = Math.round(rect.height * dpr);
-      if (c.width !== nw || c.height !== nh) {
-        c.width = nw;
-        c.height = nh;
-      }
-    }
-
-    function setActiveCamBtn3D(id) {
-      ['camIso', 'camTop', 'camFront', 'camFit'].forEach(k => {
-        const el = document.getElementById(k);
-        if (el) el.classList.toggle('active', k === id);
-      });
-    }
-
-    function resetCamera3D(mode) {
-      cam3D.panX = 0; cam3D.panY = 0;
-      const vx = state.settings.volX || 220;
-      const vy = state.settings.volY || 220;
-      cam3D.tx = vx / 2; cam3D.ty = vy / 2; cam3D.tz = 10;
-      if (mode === 'top') { cam3D.yaw = 0; cam3D.pitch = 1.54; cam3D.zoom = 1.3; setActiveCamBtn3D('camTop'); }
-      else if (mode === 'front') { cam3D.yaw = 0; cam3D.pitch = 0.08; cam3D.zoom = 1.5; setActiveCamBtn3D('camFront'); }
-      else { cam3D.yaw = -0.68; cam3D.pitch = 0.56; cam3D.zoom = 1.45; setActiveCamBtn3D('camIso'); }
-      requestDraw3D();
-    }
-
-    function fitModel3D() {
-      if (!preview3DData || !preview3DData.layers || !preview3DData.layers.length) return resetCamera3D('iso');
-      const b = preview3DData.bounds;
-      cam3D.tx = (b.min_x + b.max_x) / 2;
-      cam3D.ty = (b.min_y + b.max_y) / 2;
-      cam3D.tz = (b.min_z + b.max_z) / 2;
-      cam3D.panX = 0; cam3D.panY = 0;
-      const span = Math.max(25, b.max_x - b.min_x, b.max_y - b.min_y, b.max_z - b.min_z);
-      cam3D.zoom = Math.max(0.8, Math.min(8.0, 210 / span));
-      cam3D.yaw = -0.68; cam3D.pitch = 0.52;
-      setActiveCamBtn3D('camFit');
-      requestDraw3D();
-    }
-
-    function zoom3D(factor) {
-      cam3D.zoom = Math.max(0.45, Math.min(12.0, cam3D.zoom * factor));
-      requestDraw3D();
-    }
-
-    function project3D(x, y, z, w, h) {
-      const dx = x - cam3D.tx, dy = y - cam3D.ty, dz = z - cam3D.tz;
-      const cy = Math.cos(cam3D.yaw), sy = Math.sin(cam3D.yaw);
-      const rx = dx * cy - dy * sy;
-      const ry = dx * sy + dy * cy;
-      const cp = Math.cos(cam3D.pitch), sp = Math.sin(cam3D.pitch);
-      const rz = ry * cp + dz * sp;
-      const py = -ry * sp + dz * cp;
-      const dist = 480;
-      const scale = (Math.min(w, h) * 0.0042 * cam3D.zoom * dist) / Math.max(60, dist - rz);
-      return [w / 2 + cam3D.panX + rx * scale, h / 2 + cam3D.panY - py * scale];
-    }
-
-    function draw3D() {
-      const c = document.getElementById('view3d');
-      if (!c) return;
-      resize3DCanvas();
-      if (!c.width || !c.height) return;
-      const ctx = c.getContext('2d');
-      const dpr = window.devicePixelRatio || 1;
-      const w = c.width / dpr;
-      const h = c.height / dpr;
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, w, h);
-
-      const isLight = state.theme === 'light';
-      const vx = state.settings.volX || 220;
-      const vy = state.settings.volY || 220;
-
-      // 1. Build plate grid (20mm cells)
-      ctx.lineWidth = 1;
-      for (let i = 0; i <= vx; i += 20) {
-        const major = i === 0 || i === vx || i === Math.round(vx / 2);
-        ctx.strokeStyle = major
-          ? (isLight ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.20)')
-          : (isLight ? 'rgba(0,0,0,0.07)' : 'rgba(255,255,255,0.06)');
-        const a = project3D(i, 0, 0, w, h), b = project3D(i, vy, 0, w, h);
-        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-      }
-      for (let j = 0; j <= vy; j += 20) {
-        const major = j === 0 || j === vy || j === Math.round(vy / 2);
-        ctx.strokeStyle = major
-          ? (isLight ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.20)')
-          : (isLight ? 'rgba(0,0,0,0.07)' : 'rgba(255,255,255,0.06)');
-        const a = project3D(0, j, 0, w, h), b = project3D(vx, j, 0, w, h);
-        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-      }
-
-      // Origin axes (X, Y, Z) in crisp monochrome
-      const o = project3D(0, 0, 0, w, h);
-      const ax = project3D(28, 0, 0, w, h);
-      const ay = project3D(0, 28, 0, w, h);
-      const az = project3D(0, 0, 28, w, h);
-      ctx.strokeStyle = isLight ? 'rgba(0,0,0,0.55)' : 'rgba(255,255,255,0.55)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(o[0], o[1]); ctx.lineTo(ax[0], ax[1]);
-      ctx.moveTo(o[0], o[1]); ctx.lineTo(ay[0], ay[1]);
-      ctx.moveTo(o[0], o[1]); ctx.lineTo(az[0], az[1]);
-      ctx.stroke();
-      ctx.font = '10px JetBrains Mono, monospace';
-      ctx.fillStyle = isLight ? '#000000' : '#ffffff';
-      ctx.fillText('X', ax[0] + 3, ax[1] + 3);
-      ctx.fillText('Y', ay[0] + 3, ay[1] + 3);
-      ctx.fillText('Z', az[0] + 3, az[1] - 2);
-
-      // 2. Extrusion layers
-      if (preview3DData && preview3DData.layers && preview3DData.layers.length) {
-        const layers = preview3DData.layers;
-        const slider = document.getElementById('layerSlider');
-        const showIdx = slider ? Math.min(layers.length - 1, Math.max(0, parseInt(slider.value, 10) || 0)) : layers.length - 1;
-        const total = layers.length;
-
-        // Faint ghost of remaining upper layers
-        if (showIdx < total - 1) {
-          ctx.strokeStyle = isLight ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.08)';
-          ctx.lineWidth = 0.75;
-          ctx.beginPath();
-          const step = Math.max(1, Math.floor((total - showIdx) / 28));
-          for (let li = showIdx + 1; li < total; li += step) {
-            const L = layers[li];
-            const segs = L.segments;
-            for (let s = 0; s < segs.length; s += 4) {
-              const p1 = project3D(segs[s], segs[s + 1], L.z, w, h);
-              const p2 = project3D(segs[s + 2], segs[s + 3], L.z, w, h);
-              ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
-            }
-          }
-          ctx.stroke();
-        }
-
-        // Printed / scrubbed layers up to showIdx (monochrome depth shading)
-        for (let li = 0; li <= showIdx; li++) {
-          const L = layers[li];
-          const segs = L.segments;
-          if (!segs.length) continue;
-          const isTop = li === showIdx;
-          const frac = total > 1 ? li / (total - 1) : 1;
-          if (isTop) {
-            ctx.strokeStyle = isLight ? '#000000' : '#ffffff';
-            ctx.lineWidth = 1.9;
-          } else {
-            const alpha = (0.28 + 0.52 * frac).toFixed(2);
-            ctx.strokeStyle = isLight ? `rgba(0,0,0,${alpha})` : `rgba(255,255,255,${alpha})`;
-            ctx.lineWidth = 1.05;
-          }
-          ctx.beginPath();
-          for (let s = 0; s < segs.length; s += 4) {
-            const p1 = project3D(segs[s], segs[s + 1], L.z, w, h);
-            const p2 = project3D(segs[s + 2], segs[s + 3], L.z, w, h);
-            ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
-          }
-          ctx.stroke();
-        }
-      }
-
-      // 3. Live 3D Nozzle Cone + Drop Crosshair
-      const p = state.printer;
-      if (p.status !== 'Disconnected') {
-        const tip = project3D(p.x, p.y, p.z, w, h);
-        const top = project3D(p.x, p.y, p.z + 16, w, h);
-        const drop = project3D(p.x, p.y, 0, w, h);
-        ctx.save();
-        ctx.setLineDash([3, 3]);
-        ctx.strokeStyle = isLight ? 'rgba(0,0,0,0.35)' : 'rgba(255,255,255,0.35)';
-        ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(tip[0], tip[1]); ctx.lineTo(drop[0], drop[1]); ctx.stroke();
-        ctx.restore();
-
-        // Nozzle triangle cone
-        ctx.fillStyle = isLight ? '#000000' : '#ffffff';
-        ctx.beginPath();
-        ctx.moveTo(tip[0], tip[1]);
-        ctx.lineTo(top[0] - 5, top[1]);
-        ctx.lineTo(top[0] + 5, top[1]);
-        ctx.closePath();
-        ctx.fill();
-      }
-
-      ctx.restore();
-    }
-
-    async function loadPreview3D(filename) {
-      if (!filename || loadedPreviewFile === filename) return;
-      loadedPreviewFile = filename;
-      const infoEl = document.getElementById('preview3dInfo');
-      if (infoEl) infoEl.textContent = `Loading ${filename}...`;
-      if (state.activeJob && filename !== state.activeJob.name) {
-        const flw = document.getElementById('followLive');
-        if (flw) flw.checked = false;
-      }
-      const res = await PrinterAPI.getPreview(filename);
-      if (!res.ok || !Array.isArray(res.layers)) {
-        loadedPreviewFile = null;
-        if (infoEl) infoEl.textContent = `Preview unavailable (${filename})`;
-        return;
-      }
-      preview3DData = res;
-      const total = res.layers.length;
-      const slider = document.getElementById('layerSlider');
-      if (slider) {
-        slider.min = 0;
-        slider.max = Math.max(0, total - 1);
-        const isLiveJob = state.activeJob && state.activeJob.name === filename && document.getElementById('followLive')?.checked;
-        slider.value = isLiveJob ? Math.min(state.activeJob.currentLayer || 0, Math.max(0, total - 1)) : Math.max(0, total - 1);
-      }
-      if (infoEl && res.bounds) {
-        const b = res.bounds;
-        const wx = (b.max_x - b.min_x).toFixed(0);
-        const wy = (b.max_y - b.min_y).toFixed(0);
-        const wz = (b.max_z - b.min_z).toFixed(1);
-        const fm = ((res.estimated_filament_mm || 0) / 1000).toFixed(2);
-        infoEl.textContent = `${filename} • ${wx}×${wy}×${wz} mm • ${fm} m`;
-      }
-      onScrubLayer(false);
-      fitModel3D();
-    }
-
-    function previewFileIn3D(filename) {
-      loadedPreviewFile = null;
-      switchView('dashboard');
-      setVisualizerTab('3d');
-      loadPreview3D(filename);
-    }
-
-    function onToggleFollow() {
-      const checked = document.getElementById('followLive')?.checked;
-      if (!checked) return;
-      const slider = document.getElementById('layerSlider');
-      if (state.activeJob) {
-        if (loadedPreviewFile !== state.activeJob.name) {
-          loadPreview3D(state.activeJob.name);
-        } else if (preview3DData && slider) {
-          slider.value = Math.min(state.activeJob.currentLayer || 0, parseInt(slider.max, 10) || 0);
-          onScrubLayer(false);
-        }
-      } else if (preview3DData && slider) {
-        slider.value = slider.max;
-        onScrubLayer(false);
-      }
-    }
-
-    function onScrubLayer(fromUser) {
-      if (fromUser) {
-        const flw = document.getElementById('followLive');
-        if (flw) flw.checked = false;
-      }
-      const slider = document.getElementById('layerSlider');
-      const zLbl = document.getElementById('layerZLabel');
-      const hud = document.getElementById('live3dLayerHud');
-      if (!preview3DData || !preview3DData.layers.length || !slider) {
-        if (zLbl) zLbl.textContent = 'Z 0.00 mm';
-        if (hud) hud.textContent = 'L 0 / 0';
-        return;
-      }
-      const idx = Math.min(preview3DData.layers.length - 1, Math.max(0, parseInt(slider.value, 10) || 0));
-      const L = preview3DData.layers[idx];
-      if (zLbl) zLbl.textContent = `Z ${L.z.toFixed(2)} mm`;
-      const isLive = document.getElementById('followLive')?.checked && state.activeJob && loadedPreviewFile === state.activeJob.name;
-      if (hud) hud.textContent = `${isLive ? 'LIVE ' : ''}L ${idx + 1} / ${preview3DData.layers.length}`;
-      requestDraw3D();
-    }
-
-    function init3DInteractions() {
-      const c = document.getElementById('view3d');
-      if (!c) return;
-      c.addEventListener('pointerdown', (e) => {
-        c.setPointerCapture(e.pointerId);
-        pointers3D.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (pointers3D.size === 1) {
-          lastDragPt3D = { x: e.clientX, y: e.clientY };
-        } else if (pointers3D.size === 2) {
-          const pts = [...pointers3D.values()];
-          lastPinchDist3D = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-          lastPinchMid3D = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
-        }
-      });
-      c.addEventListener('pointermove', (e) => {
-        if (!pointers3D.has(e.pointerId)) return;
-        pointers3D.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (pointers3D.size === 1 && lastDragPt3D) {
-          const dx = e.clientX - lastDragPt3D.x;
-          const dy = e.clientY - lastDragPt3D.y;
-          lastDragPt3D = { x: e.clientX, y: e.clientY };
-          if (e.buttons === 2 || e.shiftKey) {
-            cam3D.panX += dx; cam3D.panY += dy;
-          } else {
-            cam3D.yaw += dx * 0.008;
-            cam3D.pitch = Math.max(-0.25, Math.min(1.55, cam3D.pitch + dy * 0.008));
-          }
-          setActiveCamBtn3D('');
-          requestDraw3D();
-        } else if (pointers3D.size === 2) {
-          const pts = [...pointers3D.values()];
-          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-          const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
-          if (lastPinchDist3D > 0) {
-            cam3D.zoom = Math.max(0.45, Math.min(12.0, cam3D.zoom * (dist / lastPinchDist3D)));
-          }
-          if (lastPinchMid3D) {
-            cam3D.panX += mid.x - lastPinchMid3D.x;
-            cam3D.panY += mid.y - lastPinchMid3D.y;
-          }
-          lastPinchDist3D = dist;
-          lastPinchMid3D = mid;
-          setActiveCamBtn3D('');
-          requestDraw3D();
-        }
-      });
-      const release = (e) => {
-        pointers3D.delete(e.pointerId);
-        if (pointers3D.size === 1) {
-          lastDragPt3D = { ...[...pointers3D.values()][0] };
-        } else {
-          lastDragPt3D = null;
-          lastPinchDist3D = 0;
-          lastPinchMid3D = null;
-        }
-      };
-      c.addEventListener('pointerup', release);
-      c.addEventListener('pointercancel', release);
-      c.addEventListener('wheel', (e) => {
-        e.preventDefault();
-        zoom3D(e.deltaY < 0 ? 1.12 : 0.89);
-      }, { passive: false });
-      c.addEventListener('contextmenu', (e) => e.preventDefault());
-    }
-
-    function renderBedMesh(mesh, force = false) {
-      const gridEl = document.getElementById('meshGrid');
-      const statsEl = document.getElementById('meshStats');
-      if (!gridEl || !statsEl) return;
-      if (!mesh || !Array.isArray(mesh.grid) || !mesh.grid.length) return;
-      const sig = JSON.stringify(mesh) + '|' + state.theme;
-      if (!force && sig === lastMeshSig) return;
-      lastMeshSig = sig;
-
-      const cols = mesh.cols || mesh.grid[0].length || 5;
-      gridEl.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-      statsEl.textContent = `Min ${mesh.min.toFixed(3)} mm • Max ${mesh.max.toFixed(3)} mm • Range ${mesh.range.toFixed(3)} mm • ${mesh.enabled ? 'M420 ON' : 'M420 OFF'}`;
-
-      const maxAbs = Math.max(0.05, Math.abs(mesh.min), Math.abs(mesh.max));
-      const isLight = state.theme === 'light';
-      const rows = [...mesh.grid].reverse(); // Top row = back of bed (Y max)
-      gridEl.innerHTML = rows.flatMap(row => row.map(v => {
-        const norm = Math.min(1, Math.abs(v) / maxAbs);
-        const alpha = (0.06 + norm * 0.42).toFixed(2);
-        const bg = isLight ? `rgba(0,0,0,${alpha})` : `rgba(255,255,255,${alpha})`;
-        const fg = norm > 0.65 ? (isLight ? '#ffffff' : '#000000') : 'var(--text-primary)';
-        return `<div class="mesh-cell" style="background:${bg};color:${fg};">${v >= 0 ? '+' : ''}${v.toFixed(3)}</div>`;
-      })).join('');
-    }
-
-    /* =========================================================================
-       11. UI SYNCHRONIZATION & 1-SECOND SIMULATION TICK
-       ========================================================================= */
-    function updateUI() {
-      const p = state.printer;
-      const job = state.activeJob;
-
-      // Header telemetry
-      document.getElementById('hdrHotend').textContent = `${p.hotendActual.toFixed(1)}°`;
-      document.getElementById('hdrHotendTarget').textContent = `/ ${p.hotendTarget}°`;
-      document.getElementById('hdrBed').textContent = `${p.bedActual.toFixed(1)}°`;
-      document.getElementById('hdrBedTarget').textContent = `/ ${p.bedTarget}°`;
-      document.getElementById('hdrStatePill').textContent = p.status.toUpperCase();
-
-      const pillColors = {
-        Printing: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-        Heating: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-        Paused: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30',
-        'Waiting for Bed Clear': 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-        Halted: 'bg-red-500/20 text-red-400 border-red-500/40',
-        Idle: 'bg-slate-500/15 text-slate-400 border-slate-500/30'
-      };
-      document.getElementById('hdrStatePill').className = `px-2.5 py-1.5 rounded-lg font-semibold uppercase tracking-wider text-[11px] border ${pillColors[p.status] || pillColors.Idle}`;
-      document.getElementById('headerStatusDot').className = `pulse-dot w-2.5 h-2.5 rounded-full shrink-0 ${p.status === 'Halted' ? 'bg-red-500' : 'bg-emerald-500'}`;
-
-      // Dashboard temps & coords
-      document.getElementById('dashHotendActual').textContent = `${p.hotendActual.toFixed(1)}°C`;
-      document.getElementById('dashBedActual').textContent = `${p.bedActual.toFixed(1)}°C`;
-      document.getElementById('coldExtrudeWarn').classList.toggle('hidden', p.hotendActual >= 170);
-      document.getElementById('coordX').textContent = p.x.toFixed(1);
-      document.getElementById('coordY').textContent = p.y.toFixed(1);
-      document.getElementById('coordZ').textContent = p.z.toFixed(2);
-
-      // Active Job Hero
-      document.getElementById('jobStateBadge').textContent = p.status.toUpperCase();
-      document.getElementById('btnStartResumeLabel').textContent = p.status === 'Paused' ? 'Resume' : 'Start';
-      document.getElementById('btnStartResume').disabled = (p.status === 'Printing' || p.status === 'Heating' || p.status === 'Halted');
-      document.getElementById('btnPause').disabled = !(p.status === 'Printing' || p.status === 'Heating');
-      document.getElementById('btnCancel').disabled = !job;
-
-      if (job) {
-        const pct = typeof job.progressPct === 'number'
-          ? Math.min(100, Math.round(job.progressPct))
-          : Math.min(100, Math.round((job.elapsedSec / Math.max(1, job.totalTimeSec)) * 100));
-        const usedFil = ((pct / 100) * job.totalFilamentG).toFixed(1);
-        document.getElementById('jobFileName').textContent = job.name;
-        document.getElementById('jobMaterialBadge').textContent = job.material;
-        document.getElementById('jobProgressPct').textContent = `${pct}%`;
-        document.getElementById('jobLayerShort').textContent = `L ${job.currentLayer}/${job.totalLayers}`;
-        document.getElementById('jobLayerFull').textContent = `${job.currentLayer} / ${job.totalLayers}`;
-        document.getElementById('jobFilament').textContent = `${usedFil} / ${job.totalFilamentG} g`;
-        document.getElementById('jobElapsed').textContent = formatDuration(job.elapsedSec);
-        document.getElementById('jobRemaining').textContent = formatDuration(Math.max(0, job.totalTimeSec - job.elapsedSec));
-        document.getElementById('jobLinearBar').style.width = `${pct}%`;
-        document.getElementById('progressRingCircle').style.strokeDashoffset = 326.72 - (326.72 * pct) / 100;
-      } else {
-        document.getElementById('jobFileName').textContent = 'No Active Job — Printer Idle';
-        document.getElementById('jobMaterialBadge').textContent = '—';
-        document.getElementById('jobProgressPct').textContent = '0%';
-        document.getElementById('jobLayerShort').textContent = 'L 0/0';
-        document.getElementById('jobLayerFull').textContent = '0 / 0';
-        document.getElementById('jobFilament').textContent = '0.0 / 0.0 g';
-        document.getElementById('jobElapsed').textContent = '00:00:00';
-        document.getElementById('jobRemaining').textContent = '00:00:00';
-        document.getElementById('jobLinearBar').style.width = '0%';
-        document.getElementById('progressRingCircle').style.strokeDashoffset = 326.72;
-      }
-    }
-
-    function simulationTick() {
-      if (!state.settings.simulationMode) return;
-      const p = state.printer;
-
-      // 1. Realistic thermal PID simulation
-      const approach = (actual, target, heatRate, coolRate) => {
-        if (Math.abs(target - actual) < 0.4) return target + (Math.random() - 0.5) * 0.4;
-        return actual < target ? Math.min(target, actual + heatRate) : Math.max(24, actual - coolRate);
-      };
-      p.hotendActual = approach(p.hotendActual, p.hotendTarget, 4.2, 1.8);
-      p.bedActual = approach(p.bedActual, p.bedTarget, 1.5, 0.7);
-
-      // Push thermal history (keep 60 ticks)
-      state.thermalHistory.hotendActual.push(p.hotendActual);
-      state.thermalHistory.hotendTarget.push(p.hotendTarget);
-      state.thermalHistory.bedActual.push(p.bedActual);
-      state.thermalHistory.bedTarget.push(p.bedTarget);
-      if (state.thermalHistory.hotendActual.length > 60) {
-        state.thermalHistory.hotendActual.shift();
-        state.thermalHistory.hotendTarget.shift();
-        state.thermalHistory.bedActual.shift();
-        state.thermalHistory.bedTarget.shift();
-      }
-
-      // 2. Active Job Progression
-      if (state.activeJob && p.status === 'Heating') {
-        if (Math.abs(p.hotendActual - p.hotendTarget) < 2 && Math.abs(p.bedActual - p.bedTarget) < 2) {
-          p.status = 'Printing';
-          logConsole('RX', 'Target temperatures reached. Printing started.');
-        }
-      } else if (state.activeJob && p.status === 'Printing') {
-        const speedFactor = p.speedOverride / 100;
-        // Advance slightly accelerated (12x) so user can watch layers and queue transitions smoothly
-        state.activeJob.elapsedSec += Math.round(12 * speedFactor);
-        const progress = Math.min(1, state.activeJob.elapsedSec / state.activeJob.totalTimeSec);
-        state.activeJob.currentLayer = Math.max(1, Math.round(progress * state.activeJob.totalLayers));
-
-        // Animate simulated 2D toolpath (lissajous/benchy hull contour)
-        p.toolpathAngle += 0.35;
-        const cx = state.settings.volX / 2;
-        const cy = state.settings.volY / 2;
-        const r = 38 + Math.sin(p.toolpathAngle * 0.5) * 14;
-        p.x = cx + Math.cos(p.toolpathAngle) * r;
-        p.y = cy + Math.sin(p.toolpathAngle * 1.2) * (r * 0.75);
-        p.z = Number((state.activeJob.currentLayer * state.activeJob.layerHeight).toFixed(2));
-        p.toolpathPoints.push({ x: p.x, y: p.y });
-        if (p.toolpathPoints.length > 90) p.toolpathPoints.shift();
-
-        // Check Job Completion
-        if (state.activeJob.elapsedSec >= state.activeJob.totalTimeSec) {
-          const done = state.activeJob;
-          state.history.unshift({
-            id: 'h-' + Date.now(),
-            status: 'Completed',
-            name: done.name,
-            material: done.material,
-            durationSec: done.totalTimeSec,
-            filamentG: done.totalFilamentG,
-            date: new Date().toISOString().slice(0, 16).replace('T', ' ')
-          });
-          state.activeJob = null;
-          logConsole('OK', `Print complete: ${done.name}`);
-          showToast(`Print complete: ${done.name}`, 'success');
-
-          if (state.queueSettings.cooldownBeforeNext) {
-            p.hotendTarget = 0;
-            p.bedTarget = 0;
-          }
-
-          if (state.queue.length > 0 && state.queueSettings.autoStart && !state.queueSettings.paused) {
-            if (state.queueSettings.requireBedClear) {
-              p.status = 'Waiting for Bed Clear';
-              document.getElementById('bedClearSubtitle').textContent = `Next up: ${state.queue[0].name}. Remove finished part and confirm.`;
-              document.getElementById('bedClearBanner').classList.remove('hidden');
-            } else {
-              startNextFromQueue();
-            }
-          } else {
-            p.status = 'Idle';
-          }
-        }
-      }
-
-      // Periodic M105 telemetry log
-      if (Math.random() < 0.35) {
-        logConsole('RX', `ok T:${p.hotendActual.toFixed(1)} /${p.hotendTarget.toFixed(1)} B:${p.bedActual.toFixed(1)} /${p.bedTarget.toFixed(1)}`, true);
-      }
-
-      updateUI();
-      if (state.activeView === 'dashboard') {
-        drawThermalChart();
-        if (state.visualizerTab === 'plate') drawBuildPlate();
-      }
-    }
-
-    /* =========================================================================
-       12. INITIALIZATION
-       ========================================================================= */
-    window.addEventListener('DOMContentLoaded', () => {
-      // Seed 60-tick thermal history
-      for (let i = 0; i < 60; i++) {
-        state.thermalHistory.hotendActual.push(199.5 + Math.sin(i * 0.2) * 0.6);
-        state.thermalHistory.hotendTarget.push(200);
-        state.thermalHistory.bedActual.push(59.8 + Math.cos(i * 0.15) * 0.4);
-        state.thermalHistory.bedTarget.push(60);
-      }
-
-      // Seed console logs
-      logConsole('RX', 'ForgeQueue Universal Controller v2.4 initialized.');
-      logConsole('OK', 'ok Connected to Generic FDM Printer (Simulated Mode)');
-      logConsole('TX', 'M23 benchy_0.2mm_pla.gcode');
-      logConsole('OK', 'ok File opened. Printing layer 112/248...');
-
-      // Setup Drag-and-Drop on Upload Zone
-      const dz = document.getElementById('gcodeDropZone');
-      dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag-active'); });
-      dz.addEventListener('dragleave', () => dz.classList.remove('drag-active'));
-      dz.addEventListener('drop', e => {
-        e.preventDefault();
-        dz.classList.remove('drag-active');
-        if (e.dataTransfer.files.length) handleGcodeFiles(e.dataTransfer.files);
-      });
-
-      // Responsive canvas redraw
-      window.addEventListener('resize', () => {
-        if (state.activeView === 'dashboard') {
-          drawThermalChart();
-          drawBuildPlate();
-          resize3DCanvas();
-          requestDraw3D();
-        }
-      });
-
-      init3DInteractions();
-
-      // Apply saved theme mode (defaults to 'system' -> follows OS dark/light)
-      applyThemeMode(localStorage.getItem('fq_theme_mode') || 'system');
-
-      // Sync settings form inputs with live defaults
-      document.getElementById('setApiUrl').value = state.settings.apiUrl;
-      document.getElementById('setWsUrl').value = state.settings.wsUrl;
-      document.getElementById('setSerialPort').value = state.settings.serialPort;
-      document.getElementById('setBaudRate').value = state.settings.baudRate;
-      document.getElementById('setPrinterName').value = state.settings.printerName;
-      document.getElementById('toggleSimMode').setAttribute('data-checked', String(state.settings.simulationMode));
-      document.getElementById('headerConnTag').textContent = state.settings.simulationMode ? 'SIMULATED' : 'LIVE API';
-      document.getElementById('sidebarModeTag').textContent = state.settings.simulationMode ? 'SIMULATED' : 'LIVE API';
-
-      renderQueue();
-      renderFileLibrary();
-      renderHistory();
-      updateUI();
-      drawThermalChart();
-      drawBuildPlate();
-      setVisualizerTab('3d');
-
-      if (!state.settings.simulationMode) {
-        connectWebSocket();
-      }
-      // Start 1-second simulation engine (only ticks when simulationMode is enabled)
-      setInterval(simulationTick, 1000);
-    });
-  </script>
 </body>
 </html>

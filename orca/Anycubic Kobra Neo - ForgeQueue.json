@@ -1,0 +1,13 @@
+{
+  "type": "machine",
+  "name": "Anycubic Kobra Neo - ForgeQueue",
+  "from": "User",
+  "inherits": "Anycubic Kobra Neo 0.4 nozzle",
+  "printer_settings_id": "Anycubic Kobra Neo - ForgeQueue",
+  "version": "2.5.3.0",
+  "host_type": "octoprint",
+  "print_host": "http://127.0.0.1:8765",
+  "print_host_webui": "http://127.0.0.1:8765",
+  "printhost_apikey": "",
+  "use_3mf": "0"
+}

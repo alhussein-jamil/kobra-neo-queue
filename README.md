@@ -1,171 +1,79 @@
-# Kobra Neo Queue & Live Print Studio
+# Kobra Neo Queue
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-000000?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
-  <img src="https://img.shields.io/badge/FastAPI-WebSocket-000000?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI & WebSocket" />
-  <img src="https://img.shields.io/badge/Firmware-Marlin%20USB%20115200-000000?style=flat-square" alt="Marlin USB 115200" />
-  <img src="https://img.shields.io/badge/Theme-Black%20%2F%20White%20(System)-000000?style=flat-square" alt="Black / White System Theme" />
-  <img src="https://img.shields.io/badge/Tests-pytest-000000?style=flat-square&logo=pytest&logoColor=white" alt="pytest" />
-</p>
+Run a local print queue for an Anycubic Kobra Neo on Marlin over USB. Use the web studio for uploads, live progress, calibration, and manual bed clearing. Use the CLI to run a batch of G-code files or watch a folder.
 
-A local, multi-user **continuous 3D printing queue runner**, **automated cooldown & push-off ejector**, and **pure monochrome (Black / White) live 3D web dashboard** for the **Anycubic Kobra Neo** and compatible Marlin bedslingers over CH340 USB-to-serial (`115200` baud).
-
-<p align="center">
-  <img src="docs/screenshots/dashboard-dark.png" alt="Dashboard in Pure Black Mode" width="100%" />
-</p>
-
----
-
-## Key Features
-
-- **Pipelined Marlin USB Streaming:** Keeps Marlin's serial RX buffer saturated (up to 6 commands / 96 bytes in-flight) with `N<line> <cmd>*<checksum>` framing, automatic `Resend:` replay, `echo:busy:` keepalive handling, and 600s timeouts for `G28`/`G29`/`M109`/`M190`/`M400` — eliminating USB curve stuttering.
-- **Automated Cooldown & Gantry Push-Off Ejection:**
-  - Retracts, lifts Z clear, shuts heaters off (`M104 S0` / `M140 S0`), cools at 100% part fan (`M106 S255`), and polls `M105` until bed `<= eject_temp` (default `28°C` / configurable in UI or CLI).
-  - Sweeps the finished part off the front of the PEI sheet (`X110 Y215 -> Z2.0 -> Y0 -> Z30`, configurable via `--sweep-z`).
-- **Safe Manual-Clear Gate (`Bed Cleared`):**
-  - When **Require "Bed Cleared" Gate** is enabled, the printer presents the bed forward (`G1 Y215`), double-beeps (`M300`), displays `M117 Remove part!`, and pauses the queue until you confirm the plate is clear.
-- **Pure Monochrome Web Studio (Follows System Dark/Light + `SYS / BLK / WHT` Toggle):**
-  - **Interactive 3D G-Code Toolpath Visualizer:** Perspective 3D canvas with live nozzle cone, `Iso / Top / Front / Fit` presets, `+ / −` zoom, layer scrubber, **Follow** live-layer tracking, and mobile touch gestures (1-finger orbit, 2-finger pinch-zoom & pan).
-  - **Live Mid-Print Priority Tuning:** Speed `10–300%` (`M220`), Flow (`M221`), Fan (`M106`), Live Temps (`M104`/`M140`), Linear Advance `K` (`M900`), and BabyStepping (`M290` + `M500`).
-  - **Calibration Suite:** 5×5 Bed Leveling Mesh Heatmap (`M420 V`), one-click `G29` Auto-Level, Guided Paper-Test Z-Offset Wizard, PLA Load/Unload, and Hotend/Bed PID Autotune (`M303`).
-  - **Multi-User LAN Sync:** WebSocket broadcast keeps desktop and phone clients synced with live user presence, drag-and-drop `.gcode` uploads, drag-to-reorder queue, and history re-queue.
-- **Windows Host Safety:** Prevents Windows sleep/USB suspend (`SetThreadExecutionState`) while printing, and provides instant E-STOP (`M112` / heaters off + Z lift).
-
----
-
-## Screenshots
-
-### Pure Monochrome Theme — Black (`BLK`) & White (`WHT`)
-Follows your OS/browser `prefers-color-scheme` automatically (`SYS`), or toggle between `#000000` Black and `#ffffff` White at any time.
-
-| Pure Black (`BLK`) | Pure White (`WHT`) |
-| :---: | :---: |
-| ![Dashboard Dark](docs/screenshots/dashboard-dark.png) | ![Dashboard Light](docs/screenshots/dashboard-light.png) |
-
-### Interactive 3D Toolpath Visualizer & Motion / Z-Offset Control
-Inspect any queued or library `.gcode` file layer-by-layer in 3D, follow the live print layer, jog axes, baby-step Z-offset with `Save M500`, test dry-sweep, and tune Linear Advance `K` (`M900`).
-
-<p align="center">
-  <img src="docs/screenshots/dashboard-3d-motion.png" alt="3D Toolpath Visualizer and Motion Controls" width="100%" />
-</p>
-
-### Continuous Print Queue & Automation Rules
-Drag-and-drop `.gcode` files, adjust copy quantities, reorder jobs, toggle `Recalibrate Bed (G29)` vs saved `M420 S1`, and configure auto-push `Eject Temp` and `Sweep Z`.
-
-<p align="center">
-  <img src="docs/screenshots/queue.png" alt="Print Queue and Automation Controls" width="100%" />
-</p>
-
-### Calibration — 5×5 Bed Mesh (`M420 V`), Paper-Test Wizard & Maintenance
-Inspect bed flatness at a glance, run `G29` auto-leveling, step through the guided A4 paper Z-offset wizard, load/unload PLA, and run PID autotune.
-
-<p align="center">
-  <img src="docs/screenshots/calibration.png" alt="Calibration View with 5x5 Bed Mesh and Paper-Test Wizard" width="100%" />
-</p>
-
-### File Library & Live G-Code Serial Console
-Search and filter `.gcode` files, click **3D** to preview any file immediately, or send raw Marlin G-code commands with `↑`/`↓` history and quick macros.
-
-| File Library | G-Code Console & Quick Macros |
-| :---: | :---: |
-| ![File Library](docs/screenshots/files.png) | ![G-Code Console](docs/screenshots/console.png) |
-
-### Mobile Responsive UI
-Full touch support (1-finger 3D orbit, 2-finger pinch-zoom & pan) and a fixed bottom navigation bar for controlling your printer from your phone over LAN.
-
-<p align="center">
-  <img src="docs/screenshots/mobile.png" alt="Mobile Responsive Dashboard and 3D Toolpath" width="320" />
-</p>
-
----
-
-## Quick Start
-
-Requires **Python 3.10+** and [`uv`](https://docs.astral.sh/uv/) (plus `make` if using Makefile targets).
+## Start the web studio
 
 ```bash
-# 1. Install dependencies
 make install
-
-# 2. Verify CH340 COM port, M115 firmware, and M105 temperatures
-make check
-
-# 3. Test push-off clearance (heaters OFF, Z=2.0mm) before real prints
-make dry-sweep
-
-# 4. Launch the live web dashboard (PC + phone on LAN)
 make web
 ```
 
-Open **http://127.0.0.1:8765** on your PC, or **`http://<YOUR-PC-LAN-IP>:8765`** on your phone (run `make firewall` if Windows Firewall blocks port `8765`).
+Open [localhost:8765](http://127.0.0.1:8765). Click **Connect** for CH340 auto-detection or enter a serial port such as `COM3` or `/dev/ttyUSB0`. Use **Files** to upload and queue a sliced `.gcode` file, then click **Start** from **Dashboard**.
 
----
+![ForgeQueue dashboard during a simulated print](docs/screenshots/dashboard-dark.png)
 
-## Makefile Commands
+[White theme](docs/screenshots/dashboard-light.png) · [Mobile dashboard](docs/screenshots/mobile.png)
 
-| Command | Description |
-| --- | --- |
-| `make help` | Show all available targets |
-| `make install` | Sync Python dependencies via `uv` |
-| `make check` | Auto-detect CH340 COM port, verify `M115` & `M105` |
-| `make dry-sweep SWEEP_Z=2.0` | Home (`G28`) and test push-off sweep with heaters off |
-| `make web WEB_PORT=8765` | Start multi-user web dashboard (`0.0.0.0:8765`) |
-| `make web-local` | Start web dashboard on `127.0.0.1` only |
-| `make run` | Drain `.gcode` files from `queue/` -> `done/` |
-| `make watch` | Continuously watch `queue/` for newly dropped `.gcode` files |
-| `make mesh` | Print current 5×5 `M420 V` bed leveling mesh |
-| `make z-offset Z_OFFSET=-2.85` | Set `M851 Z` and save to EEPROM (`M500`) |
-| `make stop` | Emergency stop (heaters off + lift Z+10 mm) |
-| `make firmware-download` | Download custom Marlin v1.3.3 `firmware.bin` to `firmware/` |
-| `make test` | Run `pytest` unit tests |
-| `make clean` | Clean caches and logs |
+Web prints default to manual clearing. After each copy, remove the part and click **Bed is clear**. If the queue is still running, it starts the next copy automatically. **Stop queue after current copy** leaves any remaining copies queued. Uploads stay in `queue/` by default. Web queue, history, and settings live in memory and reset when the server restarts.
 
----
+Use one host process per printer. To use the studio from another device on a trusted LAN, run `make web HOST=0.0.0.0` and open the host's IP address on port 8765. Anyone with network access to that port can control the printer. The server requires no internet connection and the browser UI loads all assets locally. **Settings** stores each browser's operator name, printer label and optional baud override. The header cycles through system, dark and light themes.
 
-## CLI Usage (Without `make`)
+Use **Print now** to prioritize a file or queued job while idle. Drag queue rows to reorder them or use the arrow buttons. The file library supports drag-and-drop, filename and material filters, and grid or list view. In the 3D view, orbit by dragging or use two fingers to zoom and pan. The print panel shows commanded position, layer progress, elapsed time, ETA, and USB stats.
+
+Run `make simulate` to try the same controls against a virtual printer. The demo has its own file library and runs without opening a serial port.
+
+## OrcaSlicer
+
+ForgeQueue reuses the printer's existing mesh by default, replacing the slicer's `G29` with `M420 S1` after homing. If the printer reports no mesh, ForgeQueue keeps the slicer's leveling command. Enable **Recalibrate Bed (G29)** in the web queue settings to probe on each copy.
+
+The **Anycubic Kobra Neo - ForgeQueue** printer preset inherits OrcaSlicer's built-in original Kobra Neo 0.4 mm profile. Enable **Anycubic Kobra Neo** in OrcaSlicer's printer setup, then import the JSON from [orca/](orca/) through **File → Import → Import Configs** and select the imported printer. Use the built-in Kobra Neo process and filament presets as your starting point.
+
+The preset uses OrcaSlicer's **OctoPrint** host with `http://127.0.0.1:8765` for both the upload and Device URLs. Start the studio with `make web`. Click **Test** in the printer's connection settings to check the host, then use **Device → Connect** to open the printer's USB connection. For a studio running on another computer, set both URLs to that computer's LAN IP and port. Use the LAN setup above.
+
+Slice a plate and choose **Send** from the print/export menu. Send plain `.gcode` to the root of the file library.
+
+- **Upload** saves the file under **Device → Files**. From there you can preview it, set copies, queue it, or print it.
+- **Upload and Print** starts one copy at the front of the queue when the printer is idle. Clear the plate before choosing it. If the printer is busy, disconnected, or waiting for bed-clear confirmation, the request fails and leaves the queue and file library unchanged. Remaining queued jobs follow normal bed-clear rules.
+- **Device** shows live progress, temperatures, queue and history. Use the studio controls there for pause, resume, live tuning, calibration, bed-clear confirmation, and emergency stop. If OrcaSlicer displays a separate web tab, use **Device Web**. The same studio is also available in a browser.
+
+Use the printer preset's connection settings to change host URLs. The built-in profiles and firmware remain managed through OrcaSlicer and the printer respectively.
+
+## Push-off and emergency stop
+
+Use **Dashboard → Test Dry-Sweep** with an empty bed and check clearance over the entire sweep. Automatic push-off moves behind the part, lowers to the configured sweep height, pushes toward Y=0, and lifts clear. Verify the setup with the actual plate and parts under supervision before enabling **Automatic push-off** in web queue settings or using the CLI's ejection modes. The default cooling threshold is 28 °C and the default sweep height is 2 mm. The workflow turns off the heaters and waits for the threshold before moving to eject. **Skip cooldown** allows an operator to authorize early ejection for the current copy.
+
+**Emergency stop** writes `M112`, stops the host queue, and latches the session. Reset the printer and disconnect and reconnect the studio before continuing. Inspect the bed after an interrupted print. Firmware with Marlin's emergency parser can process `M112` during blocking commands. Use the printer's physical controls or power switch if firmware or USB stops responding. The server also requests a stop when closing an open printer session.
+
+## CLI
 
 ```bash
-# Explicit files with repeat counts
-uv run kobra-queue run partA.gcode x3 partB.gcode x2 --eject-temp 28.0 --sweep-z 2.0
+make check PORT=COM3
+make dry-sweep PORT=COM3 SWEEP_Z=2.0
+make run PORT=COM3
+make watch PORT=COM3
 
-# Folder queue mode
+uv run kobra-queue run part-a.gcode x3 part-b.gcode:2 --skip-final-eject
 uv run kobra-queue run --queue-dir queue --done-dir done --watch
-
-# Web dashboard
-uv run kobra-queue web --host 0.0.0.0 --web-port 8765 --auto-connect
+uv run kobra-queue web --host 127.0.0.1 --web-port 8765
 ```
 
----
+CLI queue mode uses automatic ejection. `--skip-final-eject` skips ejection on the last copy of an explicit batch. Folder mode moves files to `done/` after printing and ejection. To feed watch mode, finish copying each file under a temporary extension and rename it to `.gcode` when ready.
 
-## Architecture & Project Structure
+**Pause** stops sending print commands at a command boundary. The printer can still execute buffered moves while they drain. The console supports one G-code command per submission. During streaming, only status and live tuning commands are accepted. Use **Calibrate** for bed mesh, auto-level, paper-test offset, PID autotune, and filament service. Jogging and EEPROM save are on **Dashboard**. Use the up and down arrow keys in the console to recall commands. Features depend on the firmware build. See [FIRMWARE.md](FIRMWARE.md).
 
-```text
-kobra-neo-queue/
-├── src/kobra_queue/
-│   ├── marlin.py          # CH340 auto-detect, pipelined checksum serial streamer, M420 V mesh parser
-│   ├── gcode.py           # Comment stripping, repeat parser, 3D layer preview geometry parser
-│   ├── runner.py          # Cooldown polling, gantry push-off sweep, continuous CLI queue runner
-│   ├── server.py          # FastAPI REST + WebSocket multi-user printer & queue manager
-│   ├── power.py           # Windows sleep/USB suspend prevention (SetThreadExecutionState)
-│   ├── cli.py             # CLI entry point (check, dry-sweep, run, web)
-│   └── static/index.html  # Single-file monochrome web studio (3D Canvas, Queue, Calibration, Console)
-├── tests/                 # pytest unit tests for G-code parsing, Marlin checksums, mesh & options
-├── docs/screenshots/      # UI screenshots for documentation
-├── FIRMWARE.md            # Custom Marlin v1.3.3 & Klipper flashing and Z-offset calibration guide
-├── Makefile               # Developer and operator command shortcuts
-└── pyproject.toml         # Package metadata and dependencies
-```
+## Development
 
----
+Requires Python 3.10+ and `uv`. Run `make test` for parser, serial protocol, CLI, HTTP, WebSocket, and queue regression tests.
 
-## Firmware & Calibration
+- `gcode.py` parses slicer files and builds the sampled extrusion preview. Arc moves appear as straight segments between endpoints.
+- `marlin.py` owns serial framing, acknowledgments, bounded same-line resend, and emergency stop. Use `--pipeline` or `make web PIPELINE=1` to batch short moves with firmware that returns numbered acknowledgments. After a successful resend it switches back to one command in flight for the session.
+- `runner.py` shares print, parking, cooldown, and ejection logic between the CLI and web app.
+- `controller.py` coordinates connection state, job copies, calibration, and file operations.
+- `server.py` serves the HTTP API, WebSocket updates, and frontend.
 
-See **[FIRMWARE.md](FIRMWARE.md)** for open-source firmware upgrades (Custom Marlin v1.3.3 with Linear Advance & Klipper on `HC32F460`), microSD flashing steps, and `M420 S1`-aware Z-offset calibration.
-
----
-
-## Testing
+The ForgeQueue layout, themes, and canvases are served locally. To regenerate the utility stylesheet after editing dashboard classes, run this from the repository root.
 
 ```bash
-uv run --with pytest pytest -v
+npm exec --yes --package=tailwindcss@3.4.17 -- tailwindcss --config scripts/tailwind.config.cjs --input scripts/tailwind.css --output src/kobra_queue/static/tailwind.css --minify
 ```

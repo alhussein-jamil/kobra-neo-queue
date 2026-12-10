@@ -20,6 +20,22 @@ from .runner import (
 )
 
 
+GRIPPER_PARTS_REMAINING: list[tuple[str, int]] = [
+    ("01a_winch_base_v3.gcode", 3),
+    ("01b_winch_motor_clamp_v3.gcode", 3),
+    ("02a_spool_body_v3.gcode", 3),
+    ("02b_spool_cap_v3.gcode", 3),
+    ("03_ceiling_anchor_v3.gcode", 3),
+    ("04a_effector_deck_v31.gcode", 1),
+    ("04b_electronics_lid_v3.gcode", 1),
+    ("04c_gripper_dual_sg90_plate_v32.gcode", 1),
+    ("05a_direct_arm_left_v32.gcode", 1),
+    ("05b_direct_arm_right_v32.gcode", 1),
+    ("06a_spork_tip_left_v3.gcode", 1),
+    ("06b_spork_tip_right_v3.gcode", 1),
+]
+
+
 def _setup_logging(log_dir: Path, verbose: bool = False) -> Path:
     log_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -124,6 +140,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_connection_args(p_run)
     _add_sweep_args(p_run)
+    p_run.add_argument("--pipeline", action="store_true", help="Batch short moves when firmware supports numbered ACKs.")
     p_run.add_argument(
         "files",
         nargs="*",
@@ -159,10 +176,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_connection_args(p_web)
     _add_sweep_args(p_web)
+    p_web.add_argument("--pipeline", action="store_true", help="Batch short moves when firmware supports numbered ACKs.")
     p_web.add_argument(
         "--host",
-        default="0.0.0.0",
-        help="Bind host (default: 0.0.0.0 for localhost & LAN multi-user access).",
+        default="127.0.0.1",
+        help="Bind host (default: 127.0.0.1). Set 0.0.0.0 for trusted LAN access.",
     )
     p_web.add_argument(
         "--web-port",
@@ -170,11 +188,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=8765,
         help="HTTP/WebSocket port (default: 8765).",
     )
-    p_web.add_argument(
-        "--preload-gripper",
-        action="store_true",
-        help="Preload the 22 remaining gripper parts (skipping 00_fit_test_coupon_v3).",
-    )
+    p_web.add_argument("--simulate", action="store_true", help="Run the web studio with a virtual printer.")
+    p_web.add_argument("--preload-gripper", action="store_true", help="Queue known gripper parts from sliced_gripper/.")
     p_web.add_argument(
         "--auto-connect",
         action="store_true",
@@ -215,6 +230,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     baud=args.baud,
                     sweep=sweep,
                     skip_final_eject=args.skip_final_eject,
+                    pipeline=args.pipeline,
                 )
             else:
                 run_folder_queue(
@@ -224,6 +240,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     baud=args.baud,
                     sweep=sweep,
                     watch=args.watch,
+                    pipeline=args.pipeline,
                 )
             return 0
 
@@ -231,15 +248,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             import uvicorn
             from .server import PrinterManager, create_app
 
-            manager = PrinterManager(port=args.port, baud=args.baud, sweep=sweep)
+            from .marlin import MarlinPrinter
+            from .simulator import SimulatedPrinter
+
+            manager = PrinterManager(
+                port=args.port, baud=args.baud, sweep=sweep, simulated=args.simulate, pipeline=args.pipeline,
+                printer_factory=SimulatedPrinter if args.simulate else MarlinPrinter,
+                upload_dir=Path("simulation_queue" if args.simulate else "queue"),
+                sliced_dir=Path("simulation_queue/sliced" if args.simulate else "sliced_gripper"),
+            )
             if args.preload_gripper:
-                manager.load_gripper_remaining(submitted_by="Alhus")
-            if args.auto_connect:
-                try:
-                    manager.connect()
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Auto-connect skipped: %s", exc)
-            app = create_app(manager)
+                for name, copies in GRIPPER_PARTS_REMAINING:
+                    path = Path("sliced_gripper") / name
+                    if path.is_file():
+                        if args.simulate:
+                            with path.open("rb") as file:
+                                manager.upload(name, file, copies, "Gripper")
+                        else:
+                            manager.queue_file(name, copies, "Gripper")
+            app = create_app(manager, auto_connect=args.auto_connect or args.simulate)
             logger.info("Starting web UI on http://127.0.0.1:%d (bind %s)", args.web_port, args.host)
             uvicorn.run(app, host=args.host, port=args.web_port, log_level="warning")
             return 0
@@ -249,6 +276,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except KeyboardInterrupt:
         logger.warning("Exited cleanly after interrupt.")
         return 130
-    except (FileNotFoundError, ValueError, MarlinError) as exc:
+    except (OSError, ValueError, MarlinError) as exc:
         logger.error("%s", exc)
         return 1

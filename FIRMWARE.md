@@ -38,10 +38,10 @@ make firmware-download
 2. **Check Linear Advance `K` (`M900`):**
    Some custom builds default to `M900 K0.20` (a Bowden value that causes jerking on direct-drive extruders). For the Kobra Neo's direct-drive extruder with PLA, set `M900 K0.00` (off) or tune around `0.03–0.06`, then save with `M500`.
 3. **Run Auto Bed Leveling (`G29`) & Save (`M500`):**
-   Use the **Calibrate → Run G29** button in the web UI (or `G28` + `G29` + `M500` at 60°C bed). Inspect the 5×5 heatmap (`make mesh` / `M420 V`).
+   Use the **Calibrate → Run G29 Auto-Level** button in the web UI (or `G28` + `G29` + `M500` at 60°C bed). Inspect the 5×5 heatmap (`make mesh` / `M420 V`).
 4. **Calibrate Z-Offset WITH `M420 S1` Enabled:**
    > **Important:** `G28` disables the bed leveling mesh (`M420 S0`). Always enable **`M420 S1`** before doing a paper test—otherwise your Z-offset will be off by the center mesh offset when `G29`/`M420 S1` activates during a print!
-   - Use the **Calibrate → Paper-Test Z-Offset Wizard** in the web dashboard (automatically enables `M420 S1`), or run:
+   - Use the **Calibrate → Paper Test** in the web dashboard (automatically enables `M420 S1`), or run:
      ```bash
      make z-offset Z_OFFSET=-2.85
      ```

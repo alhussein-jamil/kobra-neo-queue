@@ -23,3 +23,4 @@ _tmp_slice/
 Thumbs.db
 .vscode/
 .idea/
+simulation_queue/
