@@ -1,0 +1,25 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Runtime logs, local prints, and task-specific slicing
+logs/
+queue/*.gcode
+done/*.gcode
+sliced_gripper/
+profiles/
+slice_gripper.py
+firmware/*.bin
+test_slice/
+_tmp_slice/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
