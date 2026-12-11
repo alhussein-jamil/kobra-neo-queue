@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .gcode import parse_queue_args
 from .marlin import MarlinError
+from .printers import DEFAULT_PRINTER_ID, PrinterExtensionError
 from .runner import (
     SweepConfig,
     check_printer,
@@ -65,9 +66,19 @@ def _setup_logging(log_dir: Path, verbose: bool = False) -> Path:
 
 def _add_connection_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
+        "--printer",
+        default=DEFAULT_PRINTER_ID,
+        help="Printer extension id (default: kobra-neo).",
+    )
+    parser.add_argument(
+        "--connection",
+        default="usb-serial",
+        help="Connection extension id (default: usb-serial).",
+    )
+    parser.add_argument(
         "--port",
         default=None,
-        help="COM port (e.g. COM3). Auto-detects CH340 if omitted.",
+        help="Connection address or serial port. Auto-detects when omitted.",
     )
     parser.add_argument(
         "--baud",
@@ -119,7 +130,7 @@ def _add_sweep_args(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kobra-queue",
-        description="Continuous print queue runner with cooldown & gantry push-off for Anycubic Kobra Neo.",
+        description="Extensible print queue runner for supported 3D printer extensions.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -216,7 +227,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_web.add_argument(
         "--auto-connect",
         action="store_true",
-        help="Automatically connect to the printer on server startup.",
+        dest="auto_connect",
+        default=True,
+        help="Retry printer connection automatically (default).",
+    )
+    p_web.add_argument(
+        "--no-auto-connect",
+        action="store_false",
+        dest="auto_connect",
+        help="Disable automatic printer connection retries.",
     )
 
     return parser
@@ -230,7 +249,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.command == "check":
-            check_printer(port=args.port, baud=args.baud)
+            check_printer(
+                port=args.port,
+                baud=args.baud,
+                printer_id=args.printer,
+                connection_id=args.connection,
+            )
             return 0
 
         sweep = SweepConfig(
@@ -241,7 +265,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
         if args.command == "dry-sweep":
-            dry_sweep(port=args.port, baud=args.baud, sweep=sweep)
+            dry_sweep(
+                port=args.port,
+                baud=args.baud,
+                sweep=sweep,
+                printer_id=args.printer,
+                connection_id=args.connection,
+            )
             return 0
 
         if args.command == "run":
@@ -254,6 +284,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     sweep=sweep,
                     skip_final_eject=args.skip_final_eject,
                     pipeline=args.pipeline,
+                    printer_id=args.printer,
+                    connection_id=args.connection,
                 )
             else:
                 run_folder_queue(
@@ -264,16 +296,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                     sweep=sweep,
                     watch=args.watch,
                     pipeline=args.pipeline,
+                    printer_id=args.printer,
+                    connection_id=args.connection,
                 )
             return 0
 
         if args.command == "web":
             import uvicorn
 
+            from .connections import get_connection_profile
             from .marlin import MarlinPrinter
+            from .printers import get_printer_profile
             from .server import PrinterManager, create_app
             from .simulator import SimulatedPrinter
 
+            printer_profile = get_printer_profile(args.printer)
+            connection_profile = get_connection_profile(args.connection)
             manager = PrinterManager(
                 port=args.port,
                 baud=args.baud,
@@ -282,6 +320,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 pipeline=args.pipeline,
                 usb_stream=args.usb_stream,
                 printer_factory=SimulatedPrinter if args.simulate else MarlinPrinter,
+                printer_profile=printer_profile,
+                connection_profile=connection_profile,
                 upload_dir=Path("simulation_queue" if args.simulate else "queue"),
                 sliced_dir=Path(
                     "simulation_queue/sliced" if args.simulate else "sliced_gripper"
@@ -310,6 +350,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         logger.warning("Exited cleanly after interrupt.")
         return 130
-    except (OSError, ValueError, MarlinError) as exc:
+    except (OSError, ValueError, MarlinError, PrinterExtensionError) as exc:
         logger.error("%s", exc)
         return 1

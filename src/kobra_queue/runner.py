@@ -12,10 +12,12 @@ from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
 
+from .connections import DEFAULT_CONNECTION_ID, get_connection_profile
 from .gcode import analyze_gcode, command_word, iter_gcode_commands
-from .marlin import MarlinCommandError, MarlinPrinter, Temperatures, find_ch340_port
+from .marlin import MarlinCommandError, MarlinPrinter, Temperatures
 from .power import prevent_windows_sleep
-from .sd import SDFile, stage_print
+from .printers import DEFAULT_PRINTER_ID, get_printer_profile
+from .sd import SDFile, sd_print_footer, stage_print
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +52,22 @@ def shutdown_heaters(printer: MarlinPrinter) -> None:
     send(printer, "M104 S0", "M140 S0")
 
 
-def check_printer(port: str | None = None, baud: int = 115200) -> None:
-    with MarlinPrinter(port or find_ch340_port(), baud=baud) as printer:
+def check_printer(
+    port: str | None = None,
+    baud: int = 115200,
+    printer_id: str = DEFAULT_PRINTER_ID,
+    connection_id: str = DEFAULT_CONNECTION_ID,
+) -> None:
+    profile = get_printer_profile(printer_id)
+    if connection_id not in profile.connection_ids:
+        raise ValueError(
+            f"{profile.name} does not support connection '{connection_id}'."
+        )
+    connection = get_connection_profile(connection_id)
+    with connection.factory(
+        connection.resolve_address(port),
+        baud=baud,
+    ) as printer:
         for line in printer.get_firmware_info():
             logger.info("%s", line)
         logger.info("Temperatures: %s", printer.get_temperatures())
@@ -77,9 +93,22 @@ def execute_dry_sweep(printer: MarlinPrinter, sweep: SweepConfig) -> None:
 
 
 def dry_sweep(
-    port: str | None = None, baud: int = 115200, sweep: SweepConfig = SweepConfig()
+    port: str | None = None,
+    baud: int = 115200,
+    sweep: SweepConfig = SweepConfig(),
+    printer_id: str = DEFAULT_PRINTER_ID,
+    connection_id: str = DEFAULT_CONNECTION_ID,
 ) -> None:
-    with MarlinPrinter(port or find_ch340_port(), baud=baud) as printer:
+    profile = get_printer_profile(printer_id)
+    if connection_id not in profile.connection_ids:
+        raise ValueError(
+            f"{profile.name} does not support connection '{connection_id}'."
+        )
+    connection = get_connection_profile(connection_id)
+    with connection.factory(
+        connection.resolve_address(port),
+        baud=baud,
+    ) as printer:
         try:
             execute_dry_sweep(printer, sweep)
         except BaseException:
@@ -152,6 +181,7 @@ def stage_print_file(
     *,
     prepare_for_park: bool = True,
     recalibrate_g29: bool = True,
+    batch: bool = False,
     on_written: Callable[[int, int, int], None] | None = None,
 ) -> SDFile:
     analysis = analyze_gcode(path)
@@ -166,8 +196,33 @@ def stage_print_file(
     return stage_print(
         printer,
         chain(setup, _file_commands(path, recalibrate_g29, prepare_for_park)),
+        batch=batch,
         on_written=progress,
     )
+
+
+def recover_sd_layer_positions(
+    path: Path, filename: str, size: int, layer_ends: list[int]
+) -> tuple[int, ...] | None:
+    setup = _print_setup(analyze_gcode(path).has_g28)
+    footer = sd_print_footer(filename)
+    candidates = set()
+    for recalibrate_g29 in (False, True):
+        length = sum(map(len, setup))
+        lines = len(setup)
+        offsets: list[tuple[int, int]] = []
+        for index, command in enumerate(_file_commands(path, recalibrate_g29, True), 1):
+            if command:
+                length += len(command)
+                lines += 1
+            while len(offsets) < len(layer_ends) and index >= layer_ends[len(offsets)]:
+                offsets.append((length, lines))
+        length += sum(map(len, footer))
+        lines += len(footer)
+        for newline in (1, 2):
+            if length + newline * lines == size:
+                candidates.add(tuple(length + newline * lines for length, lines in offsets))
+    return candidates.pop() if len(candidates) == 1 else None
 
 
 def park_after_print(
@@ -244,15 +299,25 @@ def _run_jobs(
     done_dir: Path | None = None,
     *,
     pipeline: bool = False,
+    printer_id: str = DEFAULT_PRINTER_ID,
+    connection_id: str = DEFAULT_CONNECTION_ID,
 ) -> None:
     first = next(jobs, None)
     if first is None:
         logger.info("Queue is empty.")
         return
+    profile = get_printer_profile(printer_id)
+    if connection_id not in profile.connection_ids:
+        raise ValueError(
+            f"{profile.name} does not support connection '{connection_id}'."
+        )
+    connection = get_connection_profile(connection_id)
     with (
         prevent_windows_sleep(),
-        MarlinPrinter(
-            port or find_ch340_port(), baud=baud, pipeline=pipeline
+        connection.factory(
+            connection.resolve_address(port),
+            baud=baud,
+            pipeline=pipeline,
         ) as printer,
     ):
         try:
@@ -283,6 +348,8 @@ def run_explicit_queue(
     skip_final_eject: bool = False,
     *,
     pipeline: bool = False,
+    printer_id: str = DEFAULT_PRINTER_ID,
+    connection_id: str = DEFAULT_CONNECTION_ID,
 ) -> None:
     for path, count in jobs:
         if not path.is_file():
@@ -300,6 +367,8 @@ def run_explicit_queue(
         baud,
         sweep,
         pipeline=pipeline,
+        printer_id=printer_id,
+        connection_id=connection_id,
     )
 
 
@@ -313,6 +382,8 @@ def run_folder_queue(
     watch_interval: float = 5.0,
     *,
     pipeline: bool = False,
+    printer_id: str = DEFAULT_PRINTER_ID,
+    connection_id: str = DEFAULT_CONNECTION_ID,
 ) -> None:
     if queue_dir.resolve() == done_dir.resolve():
         raise ValueError("Queue and done directories must be different.")
@@ -336,4 +407,13 @@ def run_folder_queue(
             else:
                 return
 
-    _run_jobs(iter(jobs()), port, baud, sweep, done_dir, pipeline=pipeline)
+    _run_jobs(
+        iter(jobs()),
+        port,
+        baud,
+        sweep,
+        done_dir,
+        pipeline=pipeline,
+        printer_id=printer_id,
+        connection_id=connection_id,
+    )

@@ -13,13 +13,18 @@ import time
 import uuid
 from bisect import bisect_right
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
+from .connections import (
+    DEFAULT_CONNECTION_ID,
+    ConnectionProfile,
+    get_connection_profile,
+)
 from .gcode import (
     GcodePreview,
     command_word,
@@ -32,24 +37,30 @@ from .marlin import (
     MarlinCommandError,
     MarlinError,
     MarlinPrinter,
+    SDBatchError,
     Temperatures,
-    find_ch340_port,
     parse_bed_mesh,
 )
 from .power import prevent_windows_sleep
+from .printers import (
+    DEFAULT_PRINTER_ID,
+    PrinterProfile,
+    get_printer_profile,
+)
 from .runner import (
     SweepConfig,
     cooldown_and_eject,
     execute_dry_sweep,
     park_after_print,
     print_file,
+    recover_sd_layer_positions,
     send,
     shutdown_heaters,
     stage_print_file,
     stop_after_failure,
     wait_for_cooling,
 )
-from .sd import SDPrint, card_ready, delete_staged_file, sd_status
+from .sd import SDPrint, SDUploadCancelled, card_ready, delete_staged_file, sd_status
 
 logger = logging.getLogger(__name__)
 MAX_COPIES = 999
@@ -75,7 +86,7 @@ class OperatorError(RuntimeError):
         self.status = status
 
 
-class PrintCancelled(Exception):
+class PrintCancelled(SDUploadCancelled):
     """The operator requested a stop at the next stream boundary."""
 
 
@@ -140,9 +151,31 @@ class PrinterManager:
         simulated: bool = False,
         pipeline: bool = False,
         usb_stream: bool = False,
+        printer_profile: PrinterProfile | str | None = None,
+        printer_id: str = DEFAULT_PRINTER_ID,
+        connection_profile: ConnectionProfile | str | None = None,
+        connection_id: str = DEFAULT_CONNECTION_ID,
     ) -> None:
+        if isinstance(printer_profile, str):
+            printer_profile = get_printer_profile(printer_profile)
+        elif printer_profile is None:
+            printer_profile = get_printer_profile(printer_id)
+        if isinstance(connection_profile, str):
+            connection_profile = get_connection_profile(connection_profile)
+        elif connection_profile is None:
+            connection_profile = get_connection_profile(connection_id)
+        if connection_profile.id not in printer_profile.connection_ids:
+            connection_profile = get_connection_profile(
+                printer_profile.connection_ids[0]
+                if printer_profile.connection_ids
+                else DEFAULT_CONNECTION_ID
+            )
+        if printer_factory is MarlinPrinter:
+            printer_factory = connection_profile.factory
         self.port = port
         self.baud = baud
+        self.printer_profile = printer_profile
+        self.connection_profile = connection_profile
         self.sweep = sweep or SweepConfig()
         self.options = QueueOptions()
         self.upload_dir = upload_dir.resolve()
@@ -151,12 +184,25 @@ class PrinterManager:
         self._factory = printer_factory
         self.simulated = simulated
         self.pipeline = pipeline
-        self.use_sd = not (usb_stream or pipeline or simulated)
+        self.usb_stream = usb_stream
+        self.use_sd = printer_profile.supports_sd and not (
+            usb_stream or pipeline or simulated
+        )
         self.sd_card = "unknown"
         self.sd_progress: SDPrint | None = None
+        self._sd_external_id: str | None = None
+        self._sd_external_file = ""
+        self._sd_external_paused = False
+        self._sd_preview_id: str | None = None
+        self._sd_preview_positions: tuple[int, ...] | None = None
+        self._sd_preview_filament = 0.0
+        self._batch_sd_upload = True
         self._sd_bed_check = self.upload_dir / ".sd-print"
-        self._sd_recovery = self._read_sd_recovery() if self.use_sd else None
+        self._sd_recovery = self._read_sd_recovery() if self._monitor_sd else None
         self._reconnect_sd = self._sd_recovery is not None
+        self._auto_reconnect = False
+        self._retry_count = 0
+        self._next_retry = 0.0
         self._next_sd_probe = 0.0
         self._skip_cooldown = threading.Event()
         self._condition = threading.Condition()
@@ -199,6 +245,10 @@ class PrinterManager:
         self.logs: deque[dict[str, object]] = deque(maxlen=100)
         self.pos: dict[str, float] = dict.fromkeys(("x", "y", "z"), 0.0)
         self.sent_cmds = self.current_layer = 0
+        self.upload_sent_lines = 0
+        self.upload_total_lines = 0
+        self.upload_sent_bytes = 0
+        self.upload_total_bytes = 0
         self.job_started_at = 0.0
 
     def _log(self, message: str, level: str = "INFO") -> None:
@@ -222,21 +272,29 @@ class PrinterManager:
             return self._reconnect_sd
 
     def _monitor(self) -> None:
-        while not self._closing.wait(3):
+        while not self._closing.wait(1):
+            now = time.monotonic()
             with self._condition:
-                reconnect = (
+                reconnect_sd = (
                     self._reconnect_sd
                     and self.state == "disconnected"
                     and self._thread is None
+                    and now >= self._next_retry
+                )
+                retry_auto = (
+                    self._auto_reconnect
+                    and self.state == "disconnected"
+                    and self._thread is None
+                    and now >= self._next_retry
                 )
                 recovery = self._sd_recovery
-            if reconnect:
+            if reconnect_sd or retry_auto:
                 try:
                     self.connect(
                         recovery.port if recovery else None,
                         recovery.baud if recovery else None,
                     )
-                except OperatorError:
+                except (OperatorError, InterruptedError):
                     pass  # The connection error is available in the dashboard while retrying.
                 continue
             if not self._io.acquire(blocking=False):
@@ -250,16 +308,22 @@ class PrinterManager:
                     )
                 if printer is not None:
                     try:
-                        if self.use_sd:
+                        if self._monitor_sd:
                             self._check_sd(printer)
                         self._record_temp(printer.get_temperatures())
+                        if self.state == "sd_external":
+                            try:
+                                self._record_position_reply(printer.send_command("M114"))
+                            except MarlinCommandError as exc:
+                                logger.debug("M114 read unavailable: %s", exc)
                     except Exception as exc:  # noqa: BLE001
-                        if self.use_sd:
+                        if self._monitor_sd:
                             self._lose_connection(printer, exc)
                         else:
                             self._fail(printer, exc)
             finally:
                 self._io.release()
+            self._load_external_sd_preview()
 
     def _read_sd_recovery(self) -> SDRecovery | None:
         try:
@@ -292,6 +356,10 @@ class PrinterManager:
         self._sd_bed_check.unlink(missing_ok=True)
         self._sd_recovery = None
 
+    @property
+    def _monitor_sd(self) -> bool:
+        return self.printer_profile.supports_sd and not self.simulated
+
     def _check_sd(self, printer: MarlinPrinter) -> None:
         with self._condition:
             probe = (
@@ -320,10 +388,12 @@ class PrinterManager:
             if self.state not in {
                 "connecting",
                 "idle",
+                "starting",
                 "awaiting_clear",
                 "sd_external",
             }:
                 return
+            previous = self.sd_progress
             printer.sd_print_active = status is not None
             self.sd_card = card
             self.sd_progress = status
@@ -333,17 +403,38 @@ class PrinterManager:
                 if self._sd_recovery is None:
                     self._remember_sd_print(printer)
                 recovery = self._sd_recovery
-                selected = status.filename.split(" ", 1)[0].lstrip("/")
+                selected = status.filename.lstrip("/")
+                same_file = (
+                    self.state == "sd_external"
+                    and (
+                        not selected or not self._sd_external_file
+                        or selected.casefold() == self._sd_external_file.casefold()
+                    )
+                    and (
+                        status.paused or previous is None or not previous.size
+                        or (status.size == previous.size and status.position >= previous.position)
+                    )
+                )
+                if not same_file:
+                    self._sd_external_id = uuid.uuid4().hex
+                    self._sd_external_file = ""
+                if selected:
+                    self._sd_external_file = selected
+                self._sd_external_paused = status.paused
                 if (
                     recovery
                     and recovery.filename
-                    and selected.casefold() == recovery.sd_file.casefold()
+                    and self._sd_external_file.casefold() == recovery.sd_file.casefold()
                 ):
                     self.sd_progress = replace(status, filename=recovery.filename)
                     if (printer.port, printer.baud) != (recovery.port, recovery.baud):
                         self._remember_sd_print(
                             printer, recovery.sd_file, recovery.filename
                         )
+                if status.paused and same_file and previous is not None:
+                    self.sd_progress = replace(
+                        self.sd_progress, position=previous.position, size=previous.size
+                    )
                 self.state = "sd_external"
             elif self.state == "sd_external" or (
                 self._sd_recovery is not None and not self.clear_prompt
@@ -351,7 +442,41 @@ class PrinterManager:
                 self._require_bed_clear(
                     "Inspect the bed after the SD print and confirm it is clear."
                 )
+                self._sd_external_id = None
                 self.state = "awaiting_clear"
+
+    def _load_external_sd_preview(self) -> None:
+        with self._condition:
+            job_id = self._sd_external_id
+            status = self.sd_progress
+            recovery = self._sd_recovery
+            if (
+                self.state != "sd_external" or not job_id or job_id == self._sd_preview_id
+                or not status or not status.size or not recovery or not recovery.filename
+                or self._sd_external_file.casefold() != recovery.sd_file.casefold()
+            ):
+                return
+        positions = None
+        filament = 0.0
+        try:
+            with self._files:
+                path = self._find_file(recovery.filename)
+                version = self._file_version(path)
+                preview = self.get_preview(path)
+                positions = recover_sd_layer_positions(
+                    path, recovery.sd_file, status.size,
+                    sorted(layer["cmd_end"] for layer in preview["layers"]),
+                )
+                if self._file_version(path) != version:
+                    positions = None
+                filament = preview["estimated_filament_mm"]
+        except (OSError, OperatorError, ValueError) as exc:
+            logger.debug("SD print preview unavailable: %s", exc)
+        with self._condition:
+            if self._sd_external_id == job_id:
+                self._sd_preview_id = job_id
+                self._sd_preview_positions = positions
+                self._sd_preview_filament = filament
 
     def _lose_connection(self, printer: MarlinPrinter, exc: BaseException) -> None:
         with self._condition:
@@ -371,6 +496,9 @@ class PrinterManager:
             self.state = "disconnected"
             self.last_error = str(exc)
             self._reconnect_sd = self._sd_recovery is not None
+            self._auto_reconnect = True
+            self._retry_count = 0
+            self._next_retry = time.monotonic() + 1.0
         self._log(str(exc), "ERROR")
 
     def shutdown(self) -> None:
@@ -381,7 +509,7 @@ class PrinterManager:
                 printer.sd_print_active
                 or self.state == "uploading"
                 or (
-                    self.use_sd
+                    self._monitor_sd
                     and self.state in {"connecting", "idle", "awaiting_clear"}
                 )
             )
@@ -392,9 +520,9 @@ class PrinterManager:
             self._condition.notify_all()
         try:
             if not detach:
-                self._stop_session(only_if_active=True)
+                self._stop_session(only_if_active=True, controlled=True)
         except (OSError, MarlinError) as exc:
-            self._log(f"Shutdown could not send M112: {exc}", "ERROR")
+            self._log(f"Shutdown could not stop safely: {exc}", "ERROR")
         for thread in (self._thread, self._poller):
             if thread is not None:
                 thread.join(timeout=3)
@@ -435,7 +563,75 @@ class PrinterManager:
                     self.pos = {axis.lower(): float(value) for axis, value in values}
                 return
 
-    def connect(self, port: str | None = None, baud: int | None = None) -> str:
+    def select_printer(self, printer_id: str) -> dict[str, object]:
+        with self._condition:
+            if self._printer is not None or self.state not in {
+                "disconnected",
+                "stopped",
+                "error",
+            }:
+                raise OperatorError(
+                    "Disconnect the printer before changing printer extensions.",
+                    409,
+                )
+        profile = get_printer_profile(printer_id)
+        connection_id = (
+            self.connection_profile.id
+            if self.connection_profile.id in profile.connection_ids
+            else (
+                profile.connection_ids[0]
+                if profile.connection_ids
+                else DEFAULT_CONNECTION_ID
+            )
+        )
+        connection = get_connection_profile(connection_id)
+        with self._condition:
+            self.printer_profile = profile
+            self.connection_profile = connection
+            if not self.simulated:
+                self._factory = connection.factory
+                self.use_sd = profile.supports_sd and not (
+                    self.usb_stream or self.pipeline
+                )
+            self.bed_mesh = None
+            self.firmware = ""
+            self.last_error = ""
+        return profile.public_data()
+
+    def select_connection(self, connection_id: str) -> dict[str, object]:
+        with self._condition:
+            if self._printer is not None or self.state not in {
+                "disconnected",
+                "stopped",
+                "error",
+            }:
+                raise OperatorError(
+                    "Disconnect the printer before changing connection extensions.",
+                    409,
+                )
+        if (
+            self.printer_profile.connection_ids
+            and connection_id not in self.printer_profile.connection_ids
+        ):
+            raise OperatorError(
+                f"{self.printer_profile.name} does not support connection '{connection_id}'.",
+                409,
+            )
+        connection = get_connection_profile(connection_id)
+        with self._condition:
+            self.connection_profile = connection
+            if not self.simulated:
+                self._factory = connection.factory
+            self.last_error = ""
+        return connection.public_data()
+
+    def connect(
+        self,
+        port: str | None = None,
+        baud: int | None = None,
+        printer_id: str | None = None,
+        connection_id: str | None = None,
+    ) -> str:
         with self._condition:
             if self.state == "idle" and self._printer is not None:
                 return self._printer.port
@@ -443,7 +639,15 @@ class PrinterManager:
                 raise OperatorError(
                     "Disconnect the previous session before connecting."
                 )
+        if printer_id:
+            self.select_printer(printer_id)
+        if connection_id:
+            self.select_connection(connection_id)
+        with self._condition:
             self.state = "connecting"
+            self._auto_reconnect = True
+            self._retry_count = 0
+            self._next_retry = 0.0
             self._temp_sample_time = None
             self._stop.clear()
         printer = None
@@ -452,7 +656,7 @@ class PrinterManager:
                 resolved = (
                     "Simulator"
                     if self.simulated
-                    else (port or self.port or find_ch340_port())
+                    else self.connection_profile.resolve_address(port or self.port)
                 )
                 printer = self._factory(resolved, baud=baud or self.baud)
                 printer.pipeline = self.pipeline
@@ -493,12 +697,15 @@ class PrinterManager:
                 except MarlinCommandError as exc:
                     logger.debug("M420 V read unavailable: %s", exc)
                     mesh = None
-                if self.use_sd:
+                if self._monitor_sd:
                     self._check_sd(printer)
                 with self._condition:
                     self._check_stopped()
                     self.last_error = ""
                     self._reconnect_sd = False
+                    self.port = resolved
+                    self._retry_count = 0
+                    self._next_retry = 0.0
                     self.firmware = firmware
                     self.bed_mesh = mesh
                     if self.state == "connecting":
@@ -511,6 +718,13 @@ class PrinterManager:
                     self.last_error = str(exc)
                     if self.state not in {"stopped", "stopping"}:
                         self.state = "disconnected"
+                    if isinstance(exc, (OSError, MarlinError)):
+                        self._retry_count += 1
+                        delay = min(
+                            10.0,
+                            1.5 * (2 ** min(self._retry_count - 1, 3)),
+                        )
+                        self._next_retry = time.monotonic() + delay
                 if isinstance(exc, (OSError, MarlinError)):
                     raise OperatorError(str(exc), 503) from exc
                 raise
@@ -541,10 +755,17 @@ class PrinterManager:
                 )
             self.state = "disconnecting"
             self._reconnect_sd = False
+            self._auto_reconnect = False
+            self._retry_count = 0
+            self._next_retry = 0.0
             if detach:
                 if printer is not None:
                     printer.detach()
                 self._condition.notify_all()
+        if not detach:
+            with self._io:
+                if printer is not None:
+                    self._safe_stop_if_empty(printer)
         with self._io, self._condition:
             try:
                 if self._printer is not None:
@@ -555,7 +776,12 @@ class PrinterManager:
                 self.sd_progress = None
                 self.state = "disconnected"
 
-    def _stop_session(self, *, only_if_active: bool = False) -> None:
+    def _stop_session(
+        self,
+        *,
+        only_if_active: bool = False,
+        controlled: bool = False,
+    ) -> None:
         with self._condition:
             printer = self._printer
             if self.state in {"stopping", "stopped"} or (
@@ -576,7 +802,10 @@ class PrinterManager:
             self._condition.notify_all()
         try:
             if printer is not None:
-                printer.emergency_stop()
+                if controlled:
+                    printer.safe_stop()
+                else:
+                    printer.emergency_stop()
         except (OSError, MarlinError) as exc:
             with self._condition:
                 self.last_error = f"M112 write failed: {exc}"
@@ -589,14 +818,36 @@ class PrinterManager:
     def emergency_stop(self) -> None:
         self._stop_session()
 
+    def _safe_stop_if_empty(self, printer: MarlinPrinter) -> bool:
+        with self._condition:
+            if self.queue:
+                return False
+        try:
+            printer.safe_stop()
+        except (OSError, MarlinError, InterruptedError) as exc:
+            with self._condition:
+                self.last_error = f"Safe stop failed: {exc}"
+            self._log(f"Safe stop failed: {exc}", "ERROR")
+            return False
+        self._log("Printer stopped safely and parked at X0 Y0.")
+        return True
+
     def _fail(self, printer: MarlinPrinter, exc: BaseException) -> None:
         with self._condition:
             if self._stop.is_set():
                 return
-            self.last_error = str(exc)
-            self._stop.set()
-            self.paper_test_active = False
-            self.state = "error"
+            lost_connection = isinstance(exc, (OSError, MarlinError)) and not isinstance(
+                exc, MarlinCommandError
+            )
+            if not lost_connection:
+                self.last_error = str(exc)
+                self._stop.set()
+                self.paper_test_active = False
+                self.state = "error"
+        if lost_connection:
+            self._lose_connection(printer, exc)
+            return
+        self._safe_stop_if_empty(printer)
         stop_after_failure(printer)
         self._log(str(exc), "ERROR")
 
@@ -667,6 +918,7 @@ class PrinterManager:
                                 mesh = None
                             with self._condition:
                                 self.bed_mesh = mesh
+                            printer.safe_stop()
                         self._log("Calibration or maintenance cancelled.")
                     except (OSError, MarlinError) as exc:
                         self._fail(printer, exc)
@@ -985,6 +1237,19 @@ class PrinterManager:
             )
             self._thread.start()
 
+    def set_print_mode(self, mode: str) -> None:
+        with self._condition:
+            if self._thread is not None or self.state not in {
+                "idle", "disconnected", "awaiting_clear", "sd_external"
+            }:
+                raise OperatorError("Finish the active operation before changing print mode.")
+            if mode == "sd" and not self._monitor_sd:
+                raise OperatorError("This printer does not support SD printing.")
+            if mode == "usb" and not self.printer_profile.supports_usb_stream:
+                raise OperatorError("This printer does not support USB streaming.")
+            self.use_sd = mode == "sd"
+            self.usb_stream = mode == "usb"
+
     def _require_sd_card(self) -> None:
         if self.use_sd and self.sd_card != "ready":
             raise OperatorError(
@@ -993,29 +1258,101 @@ class PrinterManager:
 
     def pause(self) -> None:
         with self._condition:
-            if self.state != "printing":
-                raise OperatorError("The printer is not printing a job.")
-            self.state = "paused"
-            self._condition.notify_all()
+            external_id = self._sd_external_id if self.state == "sd_external" else None
+            if external_id is None:
+                if self.state != "printing":
+                    raise OperatorError("The printer is not printing a job.")
+                self.state = "paused"
+                self._condition.notify_all()
+                return
+        self._set_external_pause(external_id, True)
 
     def resume(self) -> None:
         with self._condition:
-            if self.state != "paused":
-                raise OperatorError("The print is not paused.")
-            self.state = "printing"
-            self._condition.notify_all()
+            external_id = self._sd_external_id if self.state == "sd_external" else None
+            if external_id is None:
+                if self.state != "paused":
+                    raise OperatorError("The print is not paused.")
+                self.state = "printing"
+                self._condition.notify_all()
+                return
+        self._set_external_pause(external_id, False)
+
+    @contextmanager
+    def _external_sd_control(self, job_id: str) -> Iterator[MarlinPrinter]:
+        with self._io:
+            with self._condition:
+                printer = self._printer
+                if printer is None or self.state != "sd_external" or self._closing.is_set():
+                    raise OperatorError("This SD print is no longer active.")
+            try:
+                self._check_sd(printer)
+                with self._condition:
+                    if self.state != "sd_external" or self._sd_external_id != job_id:
+                        raise OperatorError("This SD print is no longer active.")
+                yield printer
+            except MarlinCommandError as exc:
+                raise OperatorError(str(exc)) from exc
+            except (OSError, MarlinError) as exc:
+                self._lose_connection(printer, exc)
+                raise OperatorError(str(exc), 503) from exc
+
+    def _set_external_pause(self, job_id: str, pause: bool) -> None:
+        with self._external_sd_control(job_id) as printer:
+            if self._sd_external_paused == pause:
+                return
+            printer.send_command("M25" if pause else "M24")
+            deadline = time.monotonic() + 2
+            while True:
+                self._check_sd(printer)
+                with self._condition:
+                    if self.state != "sd_external" or self._sd_external_id != job_id:
+                        raise OperatorError("This SD print is no longer active.")
+                    if self._sd_external_paused == pause:
+                        return
+                if time.monotonic() >= deadline:
+                    raise OperatorError("The printer did not confirm the requested SD print state.")
+                time.sleep(0.1)
 
     def cancel_job(self, job_id: str) -> None:
         with self._condition:
-            if self.active is None or self.active.id != job_id:
-                raise OperatorError("This job is no longer active.")
-            if self.state == "cancelling":
+            if self.state != "sd_external":
+                if self.active is None or self.active.id != job_id:
+                    raise OperatorError("This job is no longer active.")
+                if self.state == "cancelling":
+                    return
+                if self.state not in {"printing", "paused"} and not self._can_cancel_upload():
+                    raise OperatorError("This job cannot be cancelled at its current stage.")
+                self.state = "cancelling"
+                self._pending.clear()
+                self._condition.notify_all()
                 return
-            if self.state not in {"printing", "paused"}:
-                raise OperatorError("Cancel is available while printing or paused.")
-            self.state = "cancelling"
-            self._pending.clear()
-            self._condition.notify_all()
+        with self._external_sd_control(job_id) as printer:
+            self._abort_sd_print(printer)
+            self._check_sd(printer)
+            self._log("SD print cancelled. Inspect the bed before starting another job.")
+
+    def _can_cancel_upload(self) -> bool:
+        return bool(
+            self.state == "uploading" and self._printer and not self._printer.sd_print_active
+        )
+
+    def _abort_sd_print(self, printer: MarlinPrinter) -> None:
+        printer.send_command("M524")
+        deadline = time.monotonic() + 5
+        while sd_status(printer) is not None:
+            if time.monotonic() >= deadline:
+                raise MarlinCommandError("The printer did not confirm the SD print was cancelled.")
+            time.sleep(0.1)
+        printer.sd_print_active = False
+        with self._condition:
+            remaining = bool(self.queue)
+        if remaining:
+            printer.send_command("M400")
+            shutdown_heaters(printer)
+            printer.send_command("M107")
+        else:
+            printer.safe_stop()
 
     def _require_bed_clear(self, prompt: str) -> None:
         self.clear_prompt = prompt
@@ -1070,13 +1407,7 @@ class PrinterManager:
             for command in commands:
                 self._check_stopped()
                 try:
-                    lines = printer.send_command(command, on_temp=self._record_temp)
-                    if command_word(command) == "M290" and (
-                        match := re.search(r"Z\s*([+-]?\d+(?:\.\d+)?)", command)
-                    ):
-                        with self._condition:
-                            self.z_offset = round(self.z_offset + float(match[1]), 3)
-                    self._log(f"{command} → {' | '.join(lines)}")
+                    self._send_live_command(printer, command)
                 except MarlinCommandError as exc:
                     self._log(f"{command}: {exc}", "WARNING")
             if time.monotonic() - self._last_poll >= 3:
@@ -1093,9 +1424,26 @@ class PrinterManager:
                     return
                 self._condition.wait(timeout=0.25)
 
+    def _send_live_command(self, printer: MarlinPrinter, command: str) -> list[str]:
+        lines = printer.send_command(command, on_temp=self._record_temp)
+        word = command_word(command)
+        if word == "M290" and (match := re.search(r"Z\s*([+-]?\d+(?:\.\d+)?)", command)):
+            with self._condition:
+                self.z_offset = round(self.z_offset + float(match[1]), 3)
+        if word == "M114":
+            self._record_position_reply(lines)
+        self._log(f"{command} → {' | '.join(lines)}")
+        return lines
+
     def _run_queue(self, printer: MarlinPrinter) -> None:
         try:
             with prevent_windows_sleep(), self._io:
+                if self._monitor_sd:
+                    self._check_sd(printer)
+                    with self._condition:
+                        if self.state == "sd_external":
+                            self._log("The printer already has an SD job open. Queue held.")
+                            return
                 while True:
                     with self._condition:
                         self._condition.wait_for(
@@ -1139,16 +1487,22 @@ class PrinterManager:
                             self._clear_sd_recovery()
                         pause_after = self.options.pause_after_job
                         self.options.pause_after_job = False
-                        if pause_after or not self.queue:
-                            break
                         self.state = (
                             "awaiting_clear" if self.clear_prompt else "starting"
                         )
+                        stop_queue = pause_after or not self.queue
+                    if stop_queue and not self.queue:
+                        self._safe_stop_if_empty(printer)
+                    if stop_queue:
+                        break
         except Exception as exc:  # noqa: BLE001
             cancelled = isinstance(exc, PrintCancelled)
             with self._condition:
                 sd_unverified = printer.sd_print_active and not self._stop.is_set()
-                before_sd_start = self.state == "uploading"
+                before_sd_start = (
+                    self.active is not None
+                    and self.active.status == "uploading" and not printer.sd_print_active
+                )
                 detaching = self.state == "disconnecting"
                 if self.active is not None:
                     if not before_sd_start:
@@ -1178,17 +1532,32 @@ class PrinterManager:
                 and isinstance(exc, (OSError, MarlinError))
                 and not isinstance(exc, MarlinCommandError)
             ):
+                if before_sd_start:
+                    if isinstance(exc, SDBatchError):
+                        self._batch_sd_upload = False
+                        exc = MarlinError(
+                            f"{exc} Retry from History to upload one command at a time."
+                        )
+                    exc = MarlinError(
+                        f"SD upload interrupted before the print started. {exc}"
+                    )
                 self._lose_connection(printer, exc)
             elif before_sd_start:
-                with self._condition:
-                    self.last_error = str(exc)
-                self._log(str(exc), "ERROR")
+                if cancelled:
+                    self._log("SD upload cancelled before printing started.")
+                    self._safe_stop_if_empty(printer)
+                else:
+                    with self._condition:
+                        self.last_error = str(exc)
+                    self._log(str(exc), "ERROR")
             elif cancelled and not self._stop.is_set():
                 try:
-                    with self._io:
-                        printer.send_command("M400")
-                        shutdown_heaters(printer)
-                        printer.send_command("M107")
+                    if not self.use_sd:
+                        with self._io:
+                            if not self._safe_stop_if_empty(printer):
+                                printer.send_command("M400")
+                                shutdown_heaters(printer)
+                                printer.send_command("M107")
                 except (OSError, MarlinError) as cleanup_error:
                     self._fail(printer, cleanup_error)
                 else:
@@ -1208,6 +1577,7 @@ class PrinterManager:
                     "stopped",
                     "error",
                     "disconnecting",
+                    "sd_external",
                 }:
                     self.state = "awaiting_clear" if self.clear_prompt else "idle"
 
@@ -1218,8 +1588,9 @@ class PrinterManager:
         options: QueueOptions,
         sweep: SweepConfig,
     ) -> None:
+        action = "Uploading to SD" if self.use_sd else "Printing"
         self._log(
-            f"Printing {job.filename} ({job.completed_copies + 1}/{job.repeat_count})"
+            f"{action}: {job.filename} ({job.completed_copies + 1}/{job.repeat_count})"
         )
         path = Path(job.filepath)
         with self._files:
@@ -1233,6 +1604,10 @@ class PrinterManager:
             job.total_commands = preview["total_commands"]
             job.total_layers = preview["total_layers"]
             recalibrate_g29 = options.recalibrate_g29 or self.bed_mesh is None
+            self.upload_sent_lines = 0
+            self.upload_sent_bytes = 0
+            self.upload_total_lines = preview["total_commands"]
+            self.upload_total_bytes = path.stat().st_size
 
         def progress(sent: int) -> None:
             with self._condition:
@@ -1320,7 +1695,10 @@ class PrinterManager:
 
         def uploaded(count: int, length: int, lines: int) -> None:
             with self._condition:
+                self._check_stopped()
                 self.sent_cmds = count
+                self.upload_sent_lines = count
+                self.upload_sent_bytes = length
             while len(offsets) < len(layer_ends) and count >= layer_ends[len(offsets)]:
                 offsets.append((length, lines))
 
@@ -1328,28 +1706,26 @@ class PrinterManager:
             printer,
             path,
             recalibrate_g29=recalibrate_g29,
+            batch=self._batch_sd_upload and self.printer_profile.id == "kobra-neo",
             on_written=uploaded,
         )
         layer_positions = [
             length + lines * staged.line_ending_bytes for length, lines in offsets
         ]
-        with self._condition:
-            self._check_stopped()
-            if self._closing.is_set():
-                raise InterruptedError("Studio is shutting down.")
-            self._remember_sd_print(printer, staged.filename, path.name)
-            # A lost acknowledgement can mean Marlin received M24 and started the print.
-            printer.sd_print_active = True
-            self.sd_progress = SDPrint(size=staged.size)
-            self.job_started_at = time.monotonic()
-            self.sent_cmds = 0
+        try:
+            with self._condition:
+                self._check_stopped()
+                if self._closing.is_set():
+                    raise InterruptedError("Studio is shutting down.")
+                self._remember_sd_print(printer, staged.filename, path.name)
+                # A lost acknowledgement can mean Marlin received M24 and started the print.
+                printer.sd_print_active = True
+                self.sd_progress = SDPrint(size=staged.size)
+                self.job_started_at = time.monotonic()
+        except PrintCancelled:
+            delete_staged_file(printer, staged.filename)
+            raise
         printer.send_command("M24")
-        with self._condition:
-            self._check_stopped()
-            self.state = "printing"
-            if self.active is not None:
-                self.active.status = "printing"
-        self._log(f"Printing {path.name} from the printer’s SD card.")
         firmware_paused = False
         try:
             while True:
@@ -1372,6 +1748,13 @@ class PrinterManager:
                         "The printer reported a different SD print. Inspect the printer."
                     )
                 with self._condition:
+                    self._check_stopped()
+                    if self.state == "uploading":
+                        self.state = "paused" if status.paused else "printing"
+                        if self.active is not None:
+                            self.active.status = self.state
+                        firmware_paused = status.paused
+                        self._log(f"SD print confirmed for {path.name}.")
                     if (
                         status.paused
                         and not firmware_paused
@@ -1389,12 +1772,7 @@ class PrinterManager:
                     self._check_stopped()
                     self._condition.wait(timeout=2)
         except PrintCancelled:
-            printer.send_command("M524")
-            if sd_status(printer) is not None:
-                raise MarlinCommandError(
-                    "The printer did not confirm the SD print was cancelled."
-                )
-            printer.sd_print_active = False
+            self._abort_sd_print(printer)
             delete_staged_file(printer, staged.filename)
             raise
         with self._condition:
@@ -1411,16 +1789,21 @@ class PrinterManager:
             raise OperatorError("Enter one G-code command.", 400)
         word = validate_command(clean)
         with self._condition:
-            if self.state in {"printing", "paused"}:
+            external_id = self._sd_external_id if self.state == "sd_external" else None
+            if self.state in {"printing", "paused", "sd_external"}:
                 if word not in LIVE_COMMANDS:
                     raise OperatorError(
                         "Only live tuning and status commands are available during a print."
                     )
-                if len(self._pending) >= 32:
-                    raise OperatorError("Printer control queue is full.", 429)
-                self._pending.append(clean)
-                self._condition.notify_all()
-                return ["Queued for the next command boundary."]
+                if external_id is None:
+                    if len(self._pending) >= 32:
+                        raise OperatorError("Printer control queue is full.", 429)
+                    self._pending.append(clean)
+                    self._condition.notify_all()
+                    return ["Queued for the next command boundary."]
+        if external_id is not None:
+            with self._external_sd_control(external_id) as printer:
+                return self._send_live_command(printer, clean)
         with self._manual() as printer:
             lines = printer.send_command(clean)
             if word == "G28":
@@ -1452,7 +1835,7 @@ class PrinterManager:
             )
             if tune_field == "babystep_z":
                 with self._condition:
-                    printing = self.state in {"printing", "paused"}
+                    printing = self.state in {"printing", "paused", "sd_external"}
                 if not printing:
                     with self._manual() as printer:
                         self._update_z_offset(printer.send_command("M851"))
@@ -1649,7 +2032,35 @@ class PrinterManager:
             elapsed = time.monotonic() - self.job_started_at if job else 0
             pct = min(100, 100 * self.sent_cmds / total) if total else 0
             sd = self.sd_progress
-            if sd is not None and sd.size:
+            upload_progress = None
+            if self.state == "uploading":
+                upload_total = max(
+                    self.upload_total_lines,
+                    total,
+                )
+                upload_sent = min(
+                    max(0, self.upload_sent_lines),
+                    upload_total,
+                )
+                pct = (
+                    round(min(100, 100 * upload_sent / upload_total), 1)
+                    if upload_total
+                    else 0
+                )
+                upload_progress = {
+                    "active": True,
+                    "sent": upload_sent,
+                    "total": upload_total,
+                    "percent": pct,
+                    "sent_bytes": self.upload_sent_bytes,
+                    "total_bytes": self.upload_total_bytes,
+                }
+            recovered_layers = (
+                self._sd_preview_positions
+                if self.state == "sd_external" and self._sd_preview_id == self._sd_external_id
+                else None
+            )
+            if sd is not None and sd.size and self.state != "uploading":
                 # Marlin reports its read position, which can run ahead of queued moves.
                 pct = (
                     min(99.9, 100 * sd.position / sd.size)
@@ -1660,15 +2071,31 @@ class PrinterManager:
                 "studio_id": self._studio_id,
                 "sequence": self._snapshot_sequence,
                 "simulated": self.simulated,
+                "printer": self.printer_profile.public_data(),
+                "connection": self.connection_profile.public_data(),
                 "state": self.state,
                 "port": self._printer.port if self._printer else None,
                 "firmware": self.firmware,
                 "last_error": self.last_error,
                 "print_mode": "sd" if self.use_sd else "usb",
+                "can_change_print_mode": self._monitor_sd and self._thread is None
+                and self.state in {"idle", "disconnected", "awaiting_clear", "sd_external"},
                 "sd_card": self.sd_card,
-                "reconnecting": self._reconnect_sd
+                "reconnecting": (
+                    self._reconnect_sd
+                    or (self._auto_reconnect and bool(self.last_error))
+                )
                 and self.state in {"connecting", "disconnected"},
-                "sd_external": asdict(sd)
+                "auto_reconnect": self._auto_reconnect,
+                "sd_external": {
+                    **asdict(sd),
+                    "id": self._sd_external_id,
+                    "paused": self._sd_external_paused,
+                    "total_layers": len(recovered_layers) if recovered_layers is not None else None,
+                    "current_layer": bisect_right(recovered_layers, sd.position)
+                    if recovered_layers is not None else None,
+                    "filament_mm": self._sd_preview_filament if recovered_layers is not None else None,
+                }
                 if self.state == "sd_external" and sd is not None
                 else None,
                 "can_detach": bool(
@@ -1705,12 +2132,17 @@ class PrinterManager:
                 "connected_users": sorted(set(self._users.values())),
                 "connected_count": len(self._users),
                 "active_job": job.public_data() if job else None,
-                "can_cancel": job is not None and self.state in {"printing", "paused"},
+                "can_cancel": self.state == "sd_external" or (
+                    job is not None and (
+                        self.state in {"printing", "paused"} or self._can_cancel_upload()
+                    )
+                ),
                 "worker_running": self._thread is not None,
                 "active_copy": job.completed_copies + 1 if job else 0,
                 "sent_cmds": self.sent_cmds if job else 0,
                 "total_cmds": total,
                 "progress_pct": round(pct, 1),
+                "upload_progress": upload_progress,
                 "current_layer": self.current_layer if job else 0,
                 "total_layers": job.total_layers if job else 0,
                 "elapsed_s": round(elapsed, 1),

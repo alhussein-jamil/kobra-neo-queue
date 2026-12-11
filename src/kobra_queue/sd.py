@@ -50,6 +50,10 @@ class SDFile:
     line_ending_bytes: int
 
 
+class SDUploadCancelled(Exception):
+    """Stop writing a staged file before it starts printing."""
+
+
 def sd_status(
     printer: MarlinPrinter, *, include_filename: bool = False
 ) -> SDPrint | None:
@@ -96,10 +100,15 @@ def delete_staged_file(printer: MarlinPrinter, filename: str) -> None:
         logger.warning("Could not remove temporary SD file %s: %s", filename, exc)
 
 
+def sd_print_footer(filename: str) -> tuple[str, ...]:
+    return ("M400", "M104 S0", "M140 S0", "M107", f"M118 ForgeQueue finished {filename}")
+
+
 def stage_print(
     printer: MarlinPrinter,
     commands: Iterable[str],
     *,
+    batch: bool = False,
     on_written: Callable[[int, int, int], None] | None = None,
 ) -> SDFile:
     # A short name works on stock Marlin. A non-G-code extension keeps a partial
@@ -130,23 +139,28 @@ def stage_print(
         length += len(command)
         lines_written += 1
 
+    def validated_commands() -> Iterable[str]:
+        for command in commands:
+            if command and (
+                validate_command(command) in _MEDIA_COMMANDS
+                or re.search(r"M29(?![0-9])", command, re.IGNORECASE)
+                or "\\" in command
+            ):
+                raise ValueError(f"G-code is incompatible with SD transfer: {command}")
+            yield command
+
     try:
-        for index, command in enumerate(commands, 1):
+        for index, command in enumerate(
+            printer.write_sd_commands(validated_commands(), batch=batch), 1
+        ):
             if command:
-                if (
-                    validate_command(command) in _MEDIA_COMMANDS
-                    or re.search(r"M29(?![0-9])", command, re.IGNORECASE)
-                    or "\\" in command
-                ):
-                    raise ValueError(
-                        f"G-code is incompatible with SD transfer: {command}"
-                    )
-                write(command)
+                length += len(command)
+                lines_written += 1
             if on_written:
                 on_written(index, length, lines_written)
-        for command in ("M400", "M104 S0", "M140 S0", "M107", f"M118 {message}"):
+        for command in sd_print_footer(filename):
             write(command)
-    except (ValueError, MarlinCommandError):
+    except (ValueError, MarlinCommandError, SDUploadCancelled):
         printer.send_command("M29")
         delete_staged_file(printer, filename)
         raise

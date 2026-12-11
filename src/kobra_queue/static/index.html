@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>ForgeQueue · Kobra Neo</title>
+  <title>ForgeQueue · Printer Studio</title>
   <link rel="stylesheet" href="/static/tailwind.css" />
   <link rel="stylesheet" href="/static/studio.css" />
   <script defer src="/static/studio.js"></script>
@@ -32,7 +32,7 @@
         <div class="printer-identity">
           <span id="headerStatusDot" class="status-dot"></span>
           <div class="min-w-0">
-            <div id="headerPrinterName" class="printer-name">Anycubic Kobra Neo</div>
+            <div id="headerPrinterName" class="printer-name">ForgeQueue Printer</div>
             <div class="printer-state">
               <span id="hdrStatePill" role="status">Connecting</span>
               <span id="hdrSdStatus"></span>
@@ -64,6 +64,29 @@
           </div>
           <button id="recoverBtn" onclick="recoverFromEstop()" class="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold font-mono shrink-0">
             Disconnect to Reset
+          </button>
+        </div>
+      </div>
+      <div id="uploadBanner" class="hidden px-4 lg:px-6 pt-4" role="status" aria-live="polite">
+        <div class="rounded-xl p-4 bg-sky-500/10 border border-sky-500/35 flex flex-col sm:flex-row items-start sm:items-center gap-3">
+          <div class="w-9 h-9 rounded-lg bg-sky-500/20 text-sky-400 flex items-center justify-center shrink-0">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><polyline points="7 8 12 3 17 8"/><path d="M5 21h14"/></svg>
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-baseline justify-between gap-3">
+              <div class="min-w-0">
+                <div class="font-semibold text-sm text-sky-400">Uploading to SD</div>
+                <div id="uploadBannerFile" class="text-xs truncate" style="color: var(--text-secondary);"></div>
+              </div>
+              <strong id="uploadBannerPct" class="font-mono text-sm text-sky-400 tabular-nums">0%</strong>
+            </div>
+            <div id="uploadBannerTrack" class="h-1.5 rounded-full overflow-hidden mt-2" style="background: var(--bg-surface);" role="progressbar" aria-label="SD upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="uploadBannerBar" class="h-full rounded-full bg-sky-500 transition-[width] duration-200" style="width: 0%;"></div>
+            </div>
+            <div id="uploadBannerDetail" class="text-[11px] font-mono mt-1.5" style="color: var(--text-muted);"></div>
+          </div>
+          <button id="cancelUploadBtn" type="button" onclick="requestCancelJob()" class="surface-btn px-3 py-2 text-xs font-semibold text-red-400 shrink-0">
+            Cancel upload
           </button>
         </div>
       </div>
@@ -104,12 +127,12 @@
               <div id="jobLinearBar"></div>
             </div>
             <dl class="job-metrics">
-              <div><dt>Layer</dt><dd id="jobLayerFull">—</dd></div>
-              <div><dt>Elapsed</dt><dd id="jobElapsed">—</dd></div>
-              <div><dt>Remaining</dt><dd id="jobRemaining">—</dd></div>
-              <div><dt>Filament</dt><dd id="jobFilament">—</dd></div>
+              <div><dt id="jobLayerLabel">Layer</dt><dd id="jobLayerFull">—</dd></div>
+              <div><dt id="jobElapsedLabel">Elapsed</dt><dd id="jobElapsed">—</dd></div>
+              <div><dt id="jobRemainingLabel">Remaining</dt><dd id="jobRemaining">—</dd></div>
+              <div><dt id="jobFilamentLabel">Filament</dt><dd id="jobFilament">—</dd></div>
             </dl>
-            <div class="job-actions">
+            <div id="jobActions" class="job-actions">
               <button id="btnStartResume" onclick="handleStartResume()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors">
                 <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
                 <span id="btnStartResumeLabel">Start</span>
@@ -407,6 +430,14 @@
                 <h2 class="text-sm font-semibold">Queue behavior</h2>
 
                 <div class="space-y-3.5">
+                  <div class="space-y-1">
+                    <label class="text-xs font-medium" for="printMode">Print mode</label>
+                    <select id="printMode" class="w-full" onchange="setPrintMode(this.value)">
+                      <option value="usb">USB streaming</option>
+                      <option value="sd">Standalone SD</option>
+                    </select>
+                    <div class="text-[11px]" style="color: var(--text-muted);">USB streams as it prints. Standalone SD uploads first and can finish with USB unplugged.</div>
+                  </div>
                   <div class="flex items-center justify-between gap-3">
                     <div>
                       <div class="text-xs font-medium">Start on upload</div>
@@ -681,7 +712,7 @@
               <div class="flex items-center justify-between">
                 <div>
                   <h2 class="text-sm font-semibold">Connection</h2>
-                  <p class="text-xs" style="color: var(--text-muted);">Configure this Marlin studio and its serial connection</p>
+                  <p class="text-xs" style="color: var(--text-muted);">Configure printer and connection extensions</p>
                 </div>
                 <div class="flex items-center gap-2">
                   <span class="text-xs font-mono" style="color: var(--text-secondary);">Simulation</span>
@@ -704,8 +735,28 @@
                 </div>
                 <div class="grid grid-cols-2 gap-3">
                   <div>
+                    <label for="setPrinterExtension" class="block text-xs mb-1" style="color: var(--text-secondary);">Printer Extension</label>
+                    <select id="setPrinterExtension" class="input-field w-full px-3 py-2 text-xs" onchange="onPrinterExtensionChange()">
+                      <option value="kobra-neo">Anycubic / Kobra / Kobra Neo</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="setConnectionExtension" class="block text-xs mb-1" style="color: var(--text-secondary);">Connection Extension</label>
+                    <select id="setConnectionExtension" class="input-field w-full px-3 py-2 text-xs" onchange="onConnectionExtensionChange()">
+                      <option value="usb-serial">USB / Serial / USB Serial</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
                     <label class="block text-xs mb-1" style="color: var(--text-secondary);">Serial Port</label>
-                    <input id="setSerialPort" type="text" maxlength="200" placeholder="Auto-detect CH340" class="input-field w-full px-3 py-2 text-xs font-mono" />
+                    <div class="flex gap-2">
+                      <select id="setSerialPort" class="input-field w-full px-3 py-2 text-xs font-mono">
+                        <option value="">Auto-detect connection</option>
+                      </select>
+                      <button id="refreshSerialPortsBtn" type="button" class="surface-btn px-2 py-1 text-[11px]" onclick="refreshSerialPorts()">Scan</button>
+                    </div>
+                    <div id="serialPortsStatus" class="text-[10px] mt-1 font-mono" style="color: var(--text-muted);">Scanning for printers…</div>
                   </div>
                   <div>
                     <label class="block text-xs mb-1" style="color: var(--text-secondary);">Baud Rate</label>

@@ -1,7 +1,7 @@
 [project]
 name = "kobra-neo-queue"
 version = "0.1.0"
-description = "Continuous 3D printing queue runner with automated cooldown and gantry push-off for Anycubic Kobra Neo (Marlin)"
+description = "Generic 3D printer queue runner with extensible printer implementations"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -16,6 +16,14 @@ dev = ["httpx2>=2", "pytest>=8", "ruff>=0.17.7"]
 
 [project.scripts]
 kobra-queue = "kobra_queue.cli:main"
+
+[project.entry-points."kobra_queue.printers"]
+kobra-neo = "kobra_queue.printers.kobra_neo:PROFILE"
+stub = "kobra_queue.printers.stub:PROFILE"
+
+[project.entry-points."kobra_queue.connections"]
+usb-serial = "kobra_queue.connections.usb_serial:PROFILE"
+stub = "kobra_queue.connections.stub:PROFILE"
 
 [build-system]
 requires = ["hatchling"]

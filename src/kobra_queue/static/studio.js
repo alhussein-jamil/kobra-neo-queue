@@ -8,6 +8,7 @@ let positionSequence = -1;
 
 const defaults = {
   operator: 'Guest', serialPort: '', baudRate: '', printerName: 'Anycubic Kobra Neo',
+  printerId: 'kobra-neo', connectionId: 'usb-serial',
   volX: 220, volY: 220, volZ: 250, maxNozzle: 260, maxBed: 110,
 };
 const state = {
@@ -64,6 +65,12 @@ function showToast(message, type = 'info') {
   $('toastContainer').append(toast);
   while ($('toastContainer').children.length > 2) $('toastContainer').firstElementChild.remove();
   setTimeout(() => toast.remove(), type === 'error' ? 8500 : 3600);
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, bytes || 0)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function openConfirmModal(title, message, label, callback) {
@@ -200,20 +207,26 @@ function updateAvailability() {
   const online = httpAvailable || liveConnected;
   const idle = online && !manualPending && phase === 'idle' && !snapshot?.paper_test_active && !snapshot?.worker_running;
   const paper = online && !manualPending && phase === 'idle' && snapshot?.paper_test_active;
-  const live = online && !manualPending && (idle || ['printing', 'paused'].includes(phase));
+  const live = online && !manualPending && (idle || ['printing', 'paused', 'sd_external'].includes(phase));
+  const paused = phase === 'paused' || snapshot?.sd_external?.paused;
   const port = snapshot?.port;
   const canStart = snapshot?.print_mode !== 'sd' || snapshot?.sd_card === 'ready';
   const disconnect = ['idle', 'awaiting_clear', 'stopped', 'error'].includes(phase) && !snapshot?.worker_running && !paper;
   const setDisabled = (id, disabled) => { if ($(id)) $(id).disabled = Boolean(disabled || pendingControls.has($(id))); };
   $('headerConnTag').textContent = !online ? 'Host offline' : snapshot?.simulated ? 'Simulator' : 'Local host';
-  $('headerConnectBtn').textContent = ({ disconnected: 'Connect', connecting: 'Connecting…', disconnecting: 'Disconnecting…' })[phase] || 'Disconnect';
+  $('headerConnectBtn').textContent = snapshot?.reconnecting
+    ? 'Retrying…'
+    : ({ disconnected: 'Connect', connecting: 'Connecting…', disconnecting: 'Disconnecting…' })[phase] || 'Disconnect';
   $('headerConnectBtn').title = port ? `Serial port: ${port}` : 'Connect to the configured serial port';
   setDisabled('headerConnectBtn', !online || (!disconnect && !snapshot?.can_detach && phase !== 'disconnected'));
   setDisabled('emergencyStop', !online || (!port && phase !== 'connecting') || ['stopping', 'stopped', 'disconnecting'].includes(phase));
   setDisabled('recoverBtn', !online || !disconnect);
-  setDisabled('btnStartResume', !online || !(phase === 'paused' || (idle && canStart && state.queue.length)));
-  setDisabled('btnPause', !online || phase !== 'printing');
+  setDisabled('btnStartResume', !online || !(paused || (idle && canStart && state.queue.length)));
+  setDisabled('btnPause', !online || paused || !['printing', 'sd_external'].includes(phase));
   setDisabled('btnCancel', !online || !snapshot?.can_cancel);
+  $('btnCancel').hidden = phase === 'uploading';
+  setDisabled('cancelUploadBtn', !online || phase !== 'uploading' || !snapshot?.can_cancel);
+  setDisabled('printMode', !online || !snapshot?.can_change_print_mode);
   setDisabled('cancelOperationBtn', !online || !snapshot?.can_cancel_operation);
   setDisabled('btnSkipCooldown', !online || phase !== 'cooldown');
   setDisabled('bedClearBtn', !online || phase !== 'awaiting_clear');
@@ -249,6 +262,99 @@ function setField(id, value) {
   const field = $(id);
   if (field && document.activeElement !== field && !dirtyInputs.has(id)) field.value = value;
 }
+
+async function refreshSerialPorts() {
+  const select = $('setSerialPort');
+  if (!select) return;
+  const preferred = select.value || state.settings.serialPort;
+  const printerSelect = $('setPrinterExtension');
+  const connectionSelect = $('setConnectionExtension');
+  const result = await request('/printer/ports', 'GET', undefined, true);
+  if (!result.ok) {
+    $('serialPortsStatus').textContent = 'Serial scan unavailable';
+    return;
+  }
+
+  if (printerSelect) {
+    const preferredPrinter = printerSelect.value || state.settings.printerId || result.selected_printer;
+    printerSelect.innerHTML = '';
+    for (const profile of result.printers) {
+      const option = document.createElement('option');
+      option.value = profile.id;
+      const path = profile.hierarchy?.length
+        ? profile.hierarchy.join(' / ')
+        : profile.name;
+      option.textContent = path;
+      printerSelect.append(option);
+    }
+    printerSelect.value = preferredPrinter;
+    if (printerSelect.value) {
+      state.settings.printerId = printerSelect.value;
+    }
+  }
+
+  if (connectionSelect) {
+    const preferredConnection = connectionSelect.value || state.settings.connectionId || result.selected_connection;
+    const printerId = printerSelect?.value || state.settings.printerId || result.selected_printer;
+    const printerProfile = result.printers.find(profile => profile.id === printerId);
+    connectionSelect.innerHTML = '';
+    for (const connection of result.connections) {
+      if (printerProfile?.connection_ids?.length
+        && !printerProfile.connection_ids.includes(connection.id)) continue;
+      const option = document.createElement('option');
+      option.value = connection.id;
+      const path = connection.hierarchy?.length
+        ? connection.hierarchy.join(' / ')
+        : connection.name;
+      option.textContent = path;
+      connectionSelect.append(option);
+    }
+    connectionSelect.value = preferredConnection;
+    if (connectionSelect.value) {
+      state.settings.connectionId = connectionSelect.value;
+    }
+  }
+
+  select.innerHTML = '<option value="">Auto-detect connection</option>';
+  let savedFound = false;
+  let printerCount = 0;
+  for (const port of result.ports) {
+    if (port.printer) printerCount += 1;
+    const suffix = port.description && port.description !== port.device
+      ? ` — ${port.description}`
+      : '';
+    const option = document.createElement('option');
+    option.value = port.device;
+    option.textContent = `${port.device}${suffix}${port.printer ? ' · Printer' : ''}`;
+    select.append(option);
+    if (port.device === preferred) savedFound = true;
+  }
+  if (preferred && !savedFound) {
+    const option = document.createElement('option');
+    option.value = preferred;
+    option.textContent = `${preferred} — Saved`;
+    select.append(option);
+  }
+  select.value = preferred;
+
+  const count = result.ports.length;
+  $('serialPortsStatus').textContent = printerCount
+    ? `${printerCount} printer${printerCount === 1 ? '' : 's'} detected · ${count} serial device${count === 1 ? '' : 's'}`
+    : count
+      ? `${count} serial device${count === 1 ? '' : 's'} · No printer detected`
+      : 'No serial devices detected';
+}
+
+function onPrinterExtensionChange() {
+  state.settings.printerId = $('setPrinterExtension').value;
+  refreshSerialPorts();
+}
+
+function onConnectionExtensionChange() {
+  state.settings.connectionId = $('setConnectionExtension').value;
+  refreshSerialPorts();
+}
+
 function mapBackendStatus(phase) {
   return {
     disconnected: 'Disconnected', connecting: 'Connecting', disconnecting: 'Disconnecting',
@@ -284,7 +390,8 @@ function applyBackendSnapshot(snap) {
   const previous = snapshot;
   snapshot = snap;
   const p = state.printer;
-  p.status = snap.sd_external && !snap.sd_external.size ? 'Paused at printer' : mapBackendStatus(snap.state);
+  p.status = snap.sd_external?.paused ? 'Paused' : mapBackendStatus(snap.state);
+  $('printMode').value = snap.print_mode;
   if (snap.reconnecting) p.status = 'Reconnecting';
   const sdLabel = { ready: 'SD ready', missing: 'Insert SD card', unsupported: 'SD unavailable' }[snap.sd_card];
   $('hdrSdStatus').textContent = sdLabel && snap.port ? ` · ${sdLabel}` : '';
@@ -344,6 +451,20 @@ function applyBackendSnapshot(snap) {
   const operationStatus = cancellingOperation ? 'Cancelling after the current command'
     : snap.state === 'idle' ? 'Paper test active' : 'Calibration or maintenance in progress';
   if ($('operationStatus').textContent !== operationStatus) $('operationStatus').textContent = operationStatus;
+  if (snap.printer) {
+    if ([
+      defaults.printerName,
+      'ForgeQueue Printer',
+      'Generic FDM Printer',
+    ].includes(state.settings.printerName)) {
+      state.settings.printerName = snap.printer.name;
+      setField('setPrinterName', snap.printer.name);
+    }
+    state.settings.printerId = snap.printer.id;
+    state.settings.connectionId = snap.connection?.id || state.settings.connectionId;
+    setField('setPrinterExtension', snap.printer.id);
+    if (snap.connection) setField('setConnectionExtension', snap.connection.id);
+  }
   $('headerPrinterName').textContent = state.settings.printerName;
   $('headerPrinterName').title = snap.firmware || state.settings.printerName;
 
@@ -353,11 +474,19 @@ function applyBackendSnapshot(snap) {
     if (p.toolpathPoints.length > 180) p.toolpathPoints.shift();
   }
   const job = snap.active_job;
+  const external = snap.sd_external;
   state.activeJob = job ? {
     id: job.id, name: job.filename, material: inferMaterial(job.filename),
     currentLayer: snap.current_layer, totalLayers: snap.total_layers,
     progressPct: snap.progress_pct, elapsedSec: snap.elapsed_s, remainingSec: snap.eta_s,
     totalFilamentG: Number((job.filament_mm * 0.00298).toFixed(1)), copy: snap.active_copy, copies: job.repeat_count,
+    uploadProgress: snap.state === 'uploading' ? snap.upload_progress : null,
+  } : external ? {
+    id: external.id, name: external.filename || 'SD print', material: inferMaterial(external.filename),
+    currentLayer: external.current_layer, totalLayers: external.total_layers,
+    progressPct: external.size ? snap.progress_pct : null, elapsedSec: null, remainingSec: null,
+    totalFilamentG: external.filament_mm == null ? null : Number((external.filament_mm * 0.00298).toFixed(1)),
+    copy: 1, copies: 1,
   } : null;
   state.queue = snap.queue.map(item => ({
     id: item.id, name: item.filename, material: inferMaterial(item.filename),
@@ -395,12 +524,7 @@ function applyBackendSnapshot(snap) {
     if (state.visualizerTab === 'plate') drawBuildPlate();
     if (state.visualizerTab === '3d') requestDraw3D();
   }
-  if ($('followLive').checked && job && loadedPreviewFile !== job.filename) loadPreview3D(job.filename);
-  else if (!loadedPreviewFile && !job && state.queue.length && $('followLive').checked) loadPreview3D(state.queue[0].name);
-  if ($('followLive').checked && job && preview3DData?.filename === job.filename) {
-    $('layerSlider').value = Math.min(snap.current_layer, preview3DData.layers.length);
-    onScrubLayer(false);
-  }
+  if ($('followLive').checked) followLiveLayer();
 }
 
 function formatDuration(sec) {
@@ -1120,12 +1244,31 @@ function previewFileIn3D(filename) {
 }
 
 function onToggleFollow() {
-  if (!$('followLive').checked) return;
-  if (state.activeJob && loadedPreviewFile !== state.activeJob.name) {
-    loadPreview3D(state.activeJob.name);
+  if ($('followLive').checked) followLiveLayer();
+}
+
+function followLiveLayer() {
+  const job = state.activeJob;
+  if (job && job.totalLayers == null) {
+    if (loadedPreviewFile) previewRequest++;
+    loadedPreviewFile = null;
+    preview3DData = null;
+    $('layerSlider').disabled = true;
+    $('preview3dInfo').textContent = job.name;
+    $('live3dLayerHud').textContent = 'LIVE XYZ';
+    $('layerZLabel').textContent = `Z ${state.printer.z.toFixed(2)} mm`;
+    requestDraw3D();
     return;
   }
-  $('layerSlider').value = state.activeJob?.currentLayer ?? $('layerSlider').max;
+  if (job && loadedPreviewFile !== job.name) {
+    loadPreview3D(job.name);
+    return;
+  }
+  if (!job && !loadedPreviewFile && state.queue.length) {
+    loadPreview3D(state.queue[0].name);
+    return;
+  }
+  $('layerSlider').value = job?.currentLayer ?? $('layerSlider').max;
   onScrubLayer(false);
 }
 
@@ -1248,10 +1391,34 @@ function renderPosition() {
   $('coordZ').textContent = z.toFixed(2);
 }
 
+function renderUploadBanner(snap) {
+  const uploading = snap?.state === 'uploading';
+  const progress = snap?.upload_progress;
+  const banner = $('uploadBanner');
+  banner.classList.toggle('hidden', !uploading);
+  if (!uploading) return;
+
+  const job = snap.active_job;
+  const pct = progress?.active
+    ? Math.max(0, Math.min(100, Math.floor(progress.percent)))
+    : 0;
+  const sent = progress?.sent || 0;
+  const total = progress?.total || 0;
+  $('uploadBannerFile').textContent = job?.filename || 'G-code file';
+  $('uploadBannerFile').title = job?.filename || 'G-code file';
+  $('uploadBannerPct').textContent = `${pct}%`;
+  $('uploadBannerBar').style.width = `${pct}%`;
+  $('uploadBannerTrack').setAttribute('aria-valuenow', String(pct));
+  const sentBytes = formatBytes(progress?.sent_bytes || 0);
+  const totalBytes = formatBytes(progress?.total_bytes || 0);
+  $('uploadBannerDetail').textContent = `${sent.toLocaleString()} / ${total.toLocaleString()} commands · ${sentBytes} / ${totalBytes}`;
+}
+
 function updateUI() {
   const p = state.printer;
   const job = state.activeJob;
   const external = snapshot?.sd_external;
+  renderUploadBanner(snapshot);
 
   if ($('hdrStatePill').textContent !== p.status) $('hdrStatePill').textContent = p.status;
   $('headerStatusDot').dataset.state = p.status === 'Halted' ? 'error' : snapshot?.port ? 'connected' : 'offline';
@@ -1264,36 +1431,63 @@ function updateUI() {
 
   document.getElementById('btnStartResumeLabel').textContent = p.status === 'Paused' ? 'Resume' : 'Start';
 
-  if (job) {
+  const uploading = snapshot?.state === 'uploading';
+  $('jobActions').hidden = uploading;
+  $('jobProgress').hidden = uploading;
+  if (uploading) {
+    document.getElementById('jobFileName').textContent = 'No active print';
+    $('jobMaterialBadge').hidden = true;
+    $('jobFileName').removeAttribute('title');
+    $('jobProgressPct').textContent = '0%';
+    $('jobLayerLabel').textContent = 'Layer';
+    $('jobLayerFull').textContent = '—';
+    $('jobElapsedLabel').textContent = 'Elapsed';
+    $('jobElapsed').textContent = '—';
+    $('jobRemainingLabel').textContent = 'Remaining';
+    $('jobRemaining').textContent = '—';
+    $('jobFilamentLabel').textContent = 'Filament';
+    $('jobFilament').textContent = '—';
+    $('jobLinearBar').style.width = '0%';
+    $('jobProgress').setAttribute('aria-valuenow', 0);
+  } else if (job) {
     const pct = typeof job.progressPct === 'number'
-      ? Math.min(100, snapshot?.print_mode === 'sd' ? Math.floor(job.progressPct) : Math.round(job.progressPct))
-      : Math.min(100, Math.round((job.elapsedSec / Math.max(1, job.totalTimeSec)) * 100));
-    const usedFil = ((pct / 100) * job.totalFilamentG).toFixed(1);
+      ? Math.min(100, (external || snapshot?.print_mode === 'sd') ? Math.floor(job.progressPct) : Math.round(job.progressPct))
+      : 0;
+    const usedFil = job.totalFilamentG == null
+      ? null
+      : ((pct / 100) * job.totalFilamentG).toFixed(1);
     $('jobFileName').textContent = job.copies > 1 ? `${job.name} · ${job.copy}/${job.copies}` : job.name;
     $('jobMaterialBadge').textContent = job.material;
     $('jobMaterialBadge').hidden = !job.material || job.material === 'Unknown';
     $('jobFileName').title = job.name;
-    document.getElementById('jobProgressPct').textContent = `${pct}%`;
-    document.getElementById('jobLayerFull').textContent = snapshot?.state === 'uploading'
-      ? '—' : `${job.currentLayer} / ${job.totalLayers}`;
-    document.getElementById('jobFilament').textContent = snapshot?.state === 'uploading'
-      ? '—' : `${usedFil} / ${job.totalFilamentG} g`;
-    document.getElementById('jobElapsed').textContent = formatDuration(job.elapsedSec);
-    document.getElementById('jobRemaining').textContent = job.remainingSec == null ? '—' : formatDuration(job.remainingSec);
-    document.getElementById('jobLinearBar').style.width = `${pct}%`;
+    $('jobProgressPct').textContent = job.progressPct == null ? '—' : `${pct}%`;
+    $('jobLayerLabel').textContent = 'Layer';
+    $('jobElapsedLabel').textContent = 'Elapsed';
+    $('jobRemainingLabel').textContent = 'Remaining';
+    $('jobFilamentLabel').textContent = 'Filament';
+    $('jobLayerFull').textContent = job.totalLayers == null ? '—' : `${job.currentLayer} / ${job.totalLayers}`;
+    $('jobFilament').textContent = job.totalFilamentG == null || usedFil == null
+      ? '—'
+      : `${usedFil} / ${job.totalFilamentG} g`;
+    $('jobElapsed').textContent = job.elapsedSec == null ? '—' : formatDuration(job.elapsedSec);
+    $('jobRemaining').textContent = job.remainingSec == null ? '—' : formatDuration(job.remainingSec);
+    $('jobLinearBar').style.width = `${pct}%`;
     $('jobProgress').setAttribute('aria-valuenow', pct);
   } else {
-    const pct = external?.size ? Math.floor(snapshot.progress_pct) : 0;
-    document.getElementById('jobFileName').textContent = external?.filename || (external ? 'SD print' : 'No active print');
+    document.getElementById('jobFileName').textContent = 'No active print';
+    $('jobLayerLabel').textContent = 'Layer';
+    $('jobElapsedLabel').textContent = 'Elapsed';
+    $('jobRemainingLabel').textContent = 'Remaining';
+    $('jobFilamentLabel').textContent = 'Filament';
     $('jobMaterialBadge').hidden = true;
     $('jobFileName').removeAttribute('title');
-    document.getElementById('jobProgressPct').textContent = external && !external.size ? '—' : `${pct}%`;
+    document.getElementById('jobProgressPct').textContent = '0%';
     document.getElementById('jobLayerFull').textContent = '—';
     document.getElementById('jobFilament').textContent = '—';
     document.getElementById('jobElapsed').textContent = '—';
     document.getElementById('jobRemaining').textContent = '—';
-    document.getElementById('jobLinearBar').style.width = `${pct}%`;
-    $('jobProgress').setAttribute('aria-valuenow', pct);
+    document.getElementById('jobLinearBar').style.width = '0%';
+    $('jobProgress').setAttribute('aria-valuenow', 0);
   }
 }
 async function togglePrinterConnection() {
@@ -1305,6 +1499,8 @@ async function togglePrinterConnection() {
   const query = new URLSearchParams();
   if (state.settings.serialPort) query.set('port', state.settings.serialPort);
   if (state.settings.baudRate) query.set('baud', state.settings.baudRate);
+  if (state.settings.printerId) query.set('printer_id', state.settings.printerId);
+  if (state.settings.connectionId) query.set('connection_id', state.settings.connectionId);
   await action(`/printer/connect?${query}`, { success: 'Printer connected.', control: $('headerConnectBtn') });
 }
 
@@ -1319,8 +1515,14 @@ function executeEmergencyStop() {
 function requestCancelJob() {
   const job = state.activeJob;
   if (!job || !snapshot?.can_cancel) return;
-  openConfirmModal('Cancel active print?', `Stop ${job.name} after buffered moves finish?`, 'Cancel print', () =>
-    action(`/queue/${job.id}/cancel`, { success: 'Cancel requested.', control: $('btnCancel') }));
+  const uploading = snapshot?.state === 'uploading';
+  openConfirmModal(uploading ? 'Cancel SD upload?' : 'Cancel active print?',
+    uploading ? `Stop uploading ${job.name}?` : `Stop ${job.name} after buffered moves finish?`,
+    uploading ? 'Cancel upload' : 'Cancel print', () =>
+    action(`/queue/${job.id}/cancel`, {
+      success: 'Cancel requested.',
+      control: uploading ? $('cancelUploadBtn') : $('btnCancel'),
+    }));
 }
 
 function cancelOperation() {
@@ -1337,10 +1539,15 @@ function requestPrinterReset() {
 }
 
 function handleStartResume() {
-  const paused = snapshot?.state === 'paused';
+  const paused = snapshot?.state === 'paused' || snapshot?.sd_external?.paused;
   return action(paused ? '/printer/resume' : '/queue/start', {
     success: paused ? 'Print resumed.' : 'Queue started.', control: $('btnStartResume'),
   });
+}
+
+async function setPrintMode(mode) {
+  await action(`/settings/print-mode?mode=${encodeURIComponent(mode)}`, { control: $('printMode') });
+  $('printMode').value = snapshot?.print_mode || 'usb';
 }
 
 function handlePause() {
@@ -1643,6 +1850,7 @@ function toggleSimulationMode() {
 
 const settingFields = {
   operator: 'setOperator', serialPort: 'setSerialPort', baudRate: 'setBaudRate',
+  printerId: 'setPrinterExtension', connectionId: 'setConnectionExtension',
   printerName: 'setPrinterName', volX: 'setVolX', volY: 'setVolY', volZ: 'setVolZ',
   maxNozzle: 'setMaxNozzle', maxBed: 'setMaxBed',
 };
@@ -1671,8 +1879,18 @@ function saveSettings() {
   values.printerName ||= defaults.printerName;
   values.operator ||= defaults.operator;
   const nameChanged = values.operator !== state.settings.operator;
+  const printerChanged = values.printerId !== state.settings.printerId
+    || values.connectionId !== state.settings.connectionId;
   state.settings = values;
   localStorage.setItem('fq_preferences', JSON.stringify(values));
+  if (printerChanged) {
+    void action('/printer/select', {
+      body: {
+        printer_id: values.printerId,
+        connection_id: values.connectionId,
+      },
+    });
+  }
   updatePreferences();
   if (nameChanged) {
     const previous = socket;
@@ -1699,9 +1917,9 @@ function initialize() {
     $(id).addEventListener('input', () => dirtyInputs.add(id));
   }
   const shortcuts = [
-    ['idle', 'jogAxis,homeAxes,extrudeFilament,runDrySweep,refreshBedMesh,runAutoLevel,filamentAction,paperStart,sendGcodeCommand'],
+    ['idle', 'jogAxis,homeAxes,extrudeFilament,runDrySweep,refreshBedMesh,runAutoLevel,filamentAction,paperStart'],
     ['paper', 'paperStep,paperFinish'],
-    ['live', 'setSpeedOverride,setFlowOverride,setFanSpeed,setTempTarget,nudgeTemp,applyTempPreset,nudgeZOffset,setLinearAdvance,saveEeprom'],
+    ['live', 'setSpeedOverride,setFlowOverride,setFanSpeed,setTempTarget,nudgeTemp,applyTempPreset,nudgeZOffset,setLinearAdvance,saveEeprom,sendGcodeCommand'],
     ['online', 'toggleQueueSetting,toggleQueuePaused,saveSweepSettings,clearCompletedQueue'],
   ];
   for (const [availability, commands] of shortcuts) {
@@ -1763,9 +1981,11 @@ function initialize() {
   renderHistory();
   setVisualizerTab('3d');
   switchView('dashboard');
+  refreshSerialPorts();
   refreshState();
   connectWebSocket();
   setInterval(() => { if (!liveConnected) refreshState(); }, 1800);
+  setInterval(refreshSerialPorts, 5000);
   setInterval(() => { if (state.activeView === 'files') refreshBackendFiles(); }, 3500);
 }
 

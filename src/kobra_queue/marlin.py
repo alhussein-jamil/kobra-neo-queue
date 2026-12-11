@@ -40,6 +40,15 @@ class BedMesh(TypedDict):
     enabled: bool
 
 
+class SerialPortInfo(TypedDict):
+    device: str
+    description: str
+    hwid: str
+    vid: int | None
+    pid: int | None
+    printer: bool
+
+
 def parse_bed_mesh(lines: list[str]) -> BedMesh | None:
     """Parse Marlin `M420 V` bilinear leveling grid output into a structured dict."""
     rows: dict[int, list[float]] = {}
@@ -100,33 +109,111 @@ def parse_temperatures(text: str) -> Temperatures | None:
     )
 
 
+def is_ch340_port(port: object) -> bool:
+    vid = getattr(port, "vid", None)
+    pid = getattr(port, "pid", None)
+    description = getattr(port, "description", "") or ""
+    hwid = getattr(port, "hwid", "") or ""
+    return (
+        (vid == CH340_VID and pid == CH340_PID)
+        or "CH340" in description.upper()
+        or "CH340" in hwid.upper()
+    )
+
+
+def list_serial_ports() -> list[SerialPortInfo]:
+    """List every system serial port with CH340 printer detection."""
+    ports: list[SerialPortInfo] = []
+    for port in serial.tools.list_ports.comports():
+        device = str(port.device)
+        description = str(getattr(port, "description", "") or "")
+        hwid = str(getattr(port, "hwid", "") or "")
+        if (
+            device.startswith("/dev/ttyS")
+            and description.lower() in {"", "n/a"}
+            and hwid.lower() in {"", "n/a"}
+        ):
+            continue
+        printer = is_ch340_port(port)
+        ports.append(
+            {
+                "device": device,
+                "description": description,
+                "hwid": hwid,
+                "vid": getattr(port, "vid", None),
+                "pid": getattr(port, "pid", None),
+                "printer": printer,
+            }
+        )
+    ports.sort(key=lambda item: (not item["printer"], item["device"].casefold()))
+    return ports
+
+
+def find_ch340_ports() -> list[SerialPortInfo]:
+    """Return serial ports identified as CH340 printer adapters."""
+    return [port for port in list_serial_ports() if port["printer"]]
+
+
 def find_ch340_port() -> str:
-    """Auto-detect the CH340 USB-to-serial COM port on Windows."""
-    ports = list(serial.tools.list_ports.comports())
-    matches = [
-        p
-        for p in ports
-        if (p.vid == CH340_VID and p.pid == CH340_PID)
-        or "CH340" in (p.description or "").upper()
-        or "CH340" in (p.hwid or "").upper()
-    ]
+    """Auto-detect a single CH340 printer port."""
+    ports = list_serial_ports()
+    matches = [port for port in ports if port["printer"]]
 
     if len(matches) == 1:
-        p = matches[0]
-        logger.info("Detected CH340 printer on %s (%s)", p.device, p.description)
-        return p.device
+        port = matches[0]
+        logger.info(
+            "Detected CH340 printer on %s (%s)",
+            port["device"],
+            port["description"],
+        )
+        return port["device"]
 
     if len(matches) > 1:
-        names = ", ".join(f"{p.device} ({p.description})" for p in matches)
+        names = ", ".join(
+            f"{port['device']} ({port['description']})" for port in matches
+        )
         raise MarlinError(
-            f"Multiple CH340 devices found: {names}. Specify one with --port."
+            f"Multiple CH340 devices found: {names}. Choose one in the studio."
         )
 
-    available = ", ".join(f"{p.device} ({p.description})" for p in ports) or "none"
+    available = ", ".join(
+        f"{port['device']} ({port['description']})" for port in ports
+    ) or "none"
     raise MarlinError(
         f"No CH340 serial device found (available ports: {available}). "
-        "Check USB-C cable, printer power, and CH340 driver in Device Manager."
+        "Check USB-C cable, printer power, and CH340 driver."
     )
+
+
+def resolve_printer_port(preferred: str | None = None) -> str:
+    """Resolve a previous choice or smartly switch to the only printer port."""
+    ports = list_serial_ports()
+    devices = {port["device"] for port in ports}
+    matches = [port for port in ports if port["printer"]]
+
+    if preferred and preferred in devices:
+        return preferred
+    system_port = bool(
+        preferred
+        and (
+            preferred.startswith("/dev/")
+            or re.fullmatch(r"(?i)com\d+", preferred)
+        )
+    )
+    if len(matches) == 1 and (preferred is None or system_port):
+        port = matches[0]["device"]
+        logger.info("Using detected CH340 printer on %s", port)
+        return port
+    if len(matches) > 1 and (preferred is None or system_port):
+        names = ", ".join(
+            f"{port['device']} ({port['description']})" for port in matches
+        )
+        raise MarlinError(
+            f"Multiple CH340 devices found: {names}. Choose one in the studio."
+        )
+    if preferred:
+        return preferred
+    return find_ch340_port()
 
 
 def _marlin_checksum(payload: str) -> int:
@@ -382,6 +469,61 @@ class MarlinPrinter:
         payload = f"N{number} {command}"
         return f"{payload}*{_marlin_checksum(payload)}\n".encode("ascii")
 
+    def write_sd_commands(
+        self, commands: Iterable[str], *, batch: bool
+    ) -> Iterable[str]:
+        pending = iter(commands)
+        command = next(pending, None)
+        while command is not None:
+            if not batch or not command:
+                if command:
+                    self.send_command(command)
+                yield command
+                command = next(pending, None)
+                continue
+
+            group = [command]
+            frames = self._frame(self._line_no, command)
+            command = next(pending, None)
+            # The stock Kobra Neo has a four-command queue and 128-byte USB RX buffer.
+            while command and len(group) < 4:
+                frame = self._frame(self._line_no + len(group), command)
+                if len(frames) + len(frame) > 96:
+                    break
+                frames += frame
+                group.append(command)
+                command = next(pending, None)
+            if len(group) == 1:
+                self.send_command(group[0])
+            else:
+                self._write_sd_batch(frames, len(group))
+            yield from group
+
+    def _write_sd_batch(self, frames: bytes, count: int) -> None:
+        with self._command_lock:
+            if not self._usable or not self._sd_saving:
+                raise MarlinError("No writable SD transfer is open.")
+            self.in_flight_count = count
+            try:
+                self._write(frames)
+                for _ in range(count):
+                    _, resend = self._response(min(self.ack_timeout, 5), self._line_no)
+                    if resend is not None:
+                        self.resend_count += 1
+                        raise MarlinError(
+                            f"Marlin requested SD upload line {resend} again."
+                        )
+                    self._line_no += 1
+                    self.in_flight_count -= 1
+            except OSError:
+                self._usable = False
+                raise
+            except MarlinError as exc:
+                self._usable = False
+                raise SDBatchError(str(exc)) from exc
+            finally:
+                self.in_flight_count = 0
+
     def _motion_batch(
         self,
         commands: list[tuple[int, str]],
@@ -522,6 +664,31 @@ class MarlinPrinter:
             if self._ser is not None and self._ser.write(b"\nM112\n") != 6:
                 raise MarlinError("Incomplete emergency stop write.")
 
+    def safe_stop(self) -> None:
+        """Stop motion, shut down heaters/fan, home axes, and park safely."""
+        self.send_command("M400")
+        self.send_command("M104 S0")
+        self.send_command("M140 S0")
+        self.send_command("M107")
+        try:
+            temperature = self.get_temperatures()
+        except MarlinError:
+            temperature = None
+        if temperature is not None and temperature.hotend >= 170:
+            self.send_command("M83")
+            self.send_command("G1 E-2 F1800")
+        self.send_command("G91")
+        self.send_command("G1 Z15 F600")
+        self.send_command("G90")
+        self.send_command("G28 X Y Z")
+        self.send_command("G1 Z30 F600")
+        self.send_command("G1 X0 Y0 F3000")
+        self.send_command("M84")
+
 
 class MarlinCommandError(MarlinError):
     """Marlin acknowledged a rejected command without losing serial framing."""
+
+
+class SDBatchError(MarlinError):
+    """A batch reply was ambiguous and the partial SD transfer must be abandoned."""

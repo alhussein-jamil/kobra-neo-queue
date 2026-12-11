@@ -4,11 +4,17 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from kobra_queue.connections import get_connection_profile, list_connection_profiles
 from kobra_queue.controller import PrinterManager
+from kobra_queue.extensions import (
+    get_printer_profile,
+    list_printer_profiles,
+)
 from kobra_queue.gcode import parse_gcode_preview
 from kobra_queue.marlin import (
     MarlinError,
@@ -102,10 +108,20 @@ class SDFirmware(Firmware):
         self.sd_file = ""
         self.sd_saving = self.sd_active = self.sd_paused = False
         self.sd_finished = False
+        self.sd_batches = []
 
     def write(self, data):
         if self.drop_usb:
             raise OSError("USB was disconnected")
+        frames = data.lstrip(b"\n").splitlines(keepends=True)
+        if self.sd_saving and len(frames) > 1:
+            self.sd_batches.append((len(data), len(frames)))
+            for frame in frames:
+                self.write_sd_frame(frame)
+            return len(data)
+        return self.write_sd_frame(data)
+
+    def write_sd_frame(self, data):
         command = data.decode("ascii").strip().partition(" ")[2].split("*", 1)[0]
         if command == "M21":
             self.responses.append(
@@ -123,6 +139,7 @@ class SDFirmware(Firmware):
             if not self.write_fails:
                 self.sd_saving = True
                 self.sd_file = command.split("/", 1)[1]
+                self.sd_commands.clear()
                 self.responses.append(f"Writing to file: {self.sd_file}\n".encode())
         elif command.startswith("M23 "):
             size = sum(len(line) + 2 for line in self.sd_commands)
@@ -187,6 +204,59 @@ def wait_state(client, expected, timeout=3):
     pytest.fail(f"Expected {expected}, got {state['state']}: {state['last_error']}")
 
 
+def test_printer_and_connection_extension_registry():
+    profiles = {profile.id: profile for profile in list_printer_profiles()}
+    connections = {
+        profile.id: profile for profile in list_connection_profiles()
+    }
+
+    kobra = get_printer_profile("kobra-neo")
+    assert kobra.name == "Anycubic Kobra Neo"
+    assert kobra.hierarchy == ("anycubic", "kobra", "kobra-neo")
+    assert kobra.connection_ids == ("usb-serial",)
+    assert profiles["kobra-neo"] is kobra
+
+    stub = get_printer_profile("stub")
+    assert stub.supports_sd is False
+    assert stub.connection_ids == ("stub",)
+    assert get_connection_profile("stub").id == "stub"
+    assert connections["usb-serial"].hierarchy == (
+        "usb",
+        "serial",
+        "usb-serial",
+    )
+
+
+def test_extension_api_can_select_stub(tmp_path):
+    manager = PrinterManager(
+        upload_dir=tmp_path,
+        printer_profile="kobra-neo",
+        connection_profile="usb-serial",
+    )
+    with TestClient(create_app(manager), base_url="http://localhost") as client:
+        result = client.post(
+            "/api/printer/select",
+            json={
+                "printer_id": "stub",
+                "connection_id": "stub",
+            },
+        )
+        assert result.status_code == 200
+        data = result.json()
+        assert data["printer"]["id"] == "stub"
+        assert data["connection"]["id"] == "stub"
+
+        connect = client.post(
+            "/api/printer/connect",
+            params={
+                "printer_id": "stub",
+                "connection_id": "stub",
+            },
+        )
+        assert connect.status_code == 503
+        assert "Stub" in connect.json()["detail"]
+
+
 def start_sd_print(client):
     client.post("/api/printer/connect").raise_for_status()
     assert client.get("/api/state").json()["sd_card"] == "ready"
@@ -238,6 +308,128 @@ def test_sd_print_survives_usb_loss(tmp_path, sd_printer):
     assert "M112" not in sd_printer.frames
 
 
+def test_recovered_sd_print_has_controls_after_restart(tmp_path, sd_printer):
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        start_sd_print(client)
+
+    # Recovery must still work when the next queued jobs will use USB.
+    with TestClient(
+        create_app(PrinterManager(upload_dir=tmp_path, usb_stream=True)),
+        base_url="http://localhost",
+    ) as client:
+        state = wait_state(client, "sd_external", timeout=8)
+        job = state["sd_external"]
+        assert state["print_mode"] == "usb" and state["can_cancel"]
+        assert job["filename"] == "part.gcode" and not job["paused"]
+        deadline = time.monotonic() + 3
+        while job["total_layers"] is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+            job = client.get("/api/state").json()["sd_external"]
+        assert job["total_layers"] > 0
+        assert 0 <= job["current_layer"] <= job["total_layers"]
+
+        client.post("/api/printer/pause").raise_for_status()
+        assert sd_printer.sd_paused
+        paused = client.get("/api/state").json()["sd_external"]
+        assert paused["paused"] and paused["position"] == job["position"]
+        client.post("/api/printer/tune", json={"speed_pct": 85, "babystep_z": 0.02}).raise_for_status()
+        assert {"M220 S85", "M290 Z0.02"}.issubset(sd_printer.frames)
+        assert client.post("/api/printer/gcode", json={"command": "G28"}).status_code == 409
+
+        client.post("/api/printer/resume").raise_for_status()
+        assert not sd_printer.sd_paused
+        assert client.post("/api/queue/stale/cancel").status_code == 409
+        assert sd_printer.sd_active and "M524" not in sd_printer.frames
+        client.post(f"/api/queue/{job['id']}/cancel").raise_for_status()
+        assert wait_state(client, "awaiting_clear")["clear_prompt"]
+        assert not sd_printer.sd_active
+        assert sd_printer.frames.count("M524") == 1
+        assert {
+            "M104 S0",
+            "M140 S0",
+            "M107",
+            "G28 X Y Z",
+            "G1 Z30 F600",
+            "G1 X0 Y0 F3000",
+            "M84",
+        }.issubset(sd_printer.frames)
+        assert "M112" not in sd_printer.frames
+
+
+def test_printer_started_sd_job_can_pause_after_connect(tmp_path, sd_printer):
+    sd_printer.sd_file = "external part.gco"
+    sd_printer.sd_commands = ["G28", "G1 X40 E1"]
+    sd_printer.sd_active = sd_printer.sd_paused = True
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path, usb_stream=True)),
+        base_url="http://localhost",
+    ) as client:
+        client.post("/api/printer/connect").raise_for_status()
+        state = wait_state(client, "sd_external")
+        assert state["sd_external"]["filename"] == "external part.gco"
+        assert state["sd_external"]["paused"]
+        assert state["sd_external"]["total_layers"] is None
+        client.post("/api/printer/resume").raise_for_status()
+        assert not client.get("/api/state").json()["sd_external"]["paused"]
+        client.post("/api/printer/pause").raise_for_status()
+        assert sd_printer.sd_paused
+        client.post(f"/api/queue/{state['sd_external']['id']}/cancel").raise_for_status()
+        assert f"M30 /{sd_printer.sd_file}" not in sd_printer.frames
+
+
+def test_idle_usb_loss_retries_without_manual_connect(tmp_path, sd_printer):
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        client.post("/api/printer/connect").raise_for_status()
+        sd_printer.drop_usb = True
+        state = wait_state(client, "disconnected")
+        assert state["reconnecting"]
+        sd_printer.drop_usb = False
+        state = wait_state(client, "idle", timeout=8)
+        assert state["port"] == "TEST"
+        assert not state["reconnecting"]
+
+
+def test_printer_ports_lists_multiple_devices(tmp_path, monkeypatch):
+    ports = [
+        SimpleNamespace(
+            device="/dev/ttyUSB0",
+            description="USB-Serial CH340",
+            hwid="USB VID:PID=1A86:7523",
+            vid=0x1A86,
+            pid=0x7523,
+        ),
+        SimpleNamespace(
+            device="/dev/ttyUSB1",
+            description="USB-Serial CH340",
+            hwid="USB VID:PID=1A86:7523",
+            vid=0x1A86,
+            pid=0x7523,
+        ),
+    ]
+    monkeypatch.setattr(
+        "kobra_queue.marlin.serial.tools.list_ports.comports",
+        lambda: ports,
+    )
+    with TestClient(
+        create_app(PrinterManager(upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        response = client.get("/api/printer/ports")
+        assert response.status_code == 200
+        data = response.json()
+        assert [port["device"] for port in data["ports"]] == [
+            "/dev/ttyUSB0",
+            "/dev/ttyUSB1",
+        ]
+        assert all(port["printer"] for port in data["ports"])
+
+
 def test_sd_print_survives_host_shutdown_with_managed_job(tmp_path, sd_printer):
     with TestClient(
         create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
@@ -275,12 +467,48 @@ def test_sd_print_runs_uploaded_file_and_finishes(tmp_path, sd_printer):
             and "M84" not in sd_printer.sd_commands
         )
         assert sd_printer.sd_commands[-5:-1] == ["M400", "M104 S0", "M140 S0", "M107"]
+        assert sd_printer.sd_batches
+        assert all(
+            size <= 96 and 1 < count <= 4 for size, count in sd_printer.sd_batches
+        )
         assert sd_printer.frames.index("M29") < sd_printer.frames.index("M24")
         sd_printer.sd_finished = True
         state = wait_state(client, "awaiting_clear")
         assert state["history"][0]["status"] == "done"
         assert f"M30 /{sd_printer.sd_file}" in sd_printer.frames
     assert "M112" not in sd_printer.frames
+
+
+def test_sd_detach_waits_for_firmware_confirmation(tmp_path, sd_printer, monkeypatch):
+    status_requested = threading.Event()
+    allow_status = threading.Event()
+    write = sd_printer.write
+
+    def delay_first_print_status(data):
+        if sd_printer.sd_active and b" M27*" in data:
+            status_requested.set()
+            assert allow_status.wait(timeout=3)
+        return write(data)
+
+    monkeypatch.setattr(sd_printer, "write", delay_first_print_status)
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        client.post("/api/printer/connect").raise_for_status()
+        client.post("/api/upload", files={"file": ("part.gcode", GCODE)}).raise_for_status()
+        client.post("/api/queue/start").raise_for_status()
+        try:
+            assert status_requested.wait(timeout=3)
+            state = client.get("/api/state").json()
+            assert state["state"] == "uploading"
+            assert not state["can_detach"]
+            assert state["upload_progress"]["active"]
+            assert state["upload_progress"]["total"] > 0
+            assert 0 <= state["upload_progress"]["sent"] <= state["upload_progress"]["total"]
+        finally:
+            allow_status.set()
+        assert wait_state(client, "printing")["can_detach"]
 
 
 def test_sd_pause_resume_and_cancel_use_firmware_controls(tmp_path, sd_printer):
@@ -327,6 +555,56 @@ def test_sd_missing_and_failed_write_never_start_usb_print(tmp_path, sd_printer)
         assert not {"G28", "G1 X40 E1", "M24", "M112"}.intersection(sd_printer.frames)
 
 
+def test_usb_print_mode_starts_without_sd_upload(tmp_path, sd_printer):
+    sd_printer.card_inserted = False
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        client.post("/api/printer/connect").raise_for_status()
+        client.post("/api/settings/print-mode?mode=usb").raise_for_status()
+        assert client.get("/api/state").json()["print_mode"] == "usb"
+        client.post("/api/upload", files={"file": ("part.gcode", GCODE)}).raise_for_status()
+        client.post("/api/queue/start").raise_for_status()
+        state = wait_state(client, "awaiting_clear")
+        assert state["history"][0]["status"] == "done"
+        assert "G1 X40 E1" in sd_printer.frames
+        assert all(not cmd.startswith("M28") for cmd in sd_printer.frames)
+        client.post("/api/settings/print-mode?mode=sd").raise_for_status()
+        assert client.get("/api/state").json()["print_mode"] == "sd"
+
+
+def test_cancel_sd_upload_before_any_print_command_runs(tmp_path, sd_printer, monkeypatch):
+    uploading = threading.Event()
+    release = threading.Event()
+    write = sd_printer.write
+
+    def delay_upload(data):
+        if sd_printer.sd_saving and b"G1 X40 E1" in data:
+            uploading.set()
+            assert release.wait(3)
+        return write(data)
+
+    monkeypatch.setattr(sd_printer, "write", delay_upload)
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        client.post("/api/printer/connect").raise_for_status()
+        client.post("/api/upload", files={"file": ("part.gcode", GCODE)}).raise_for_status()
+        client.post("/api/queue/start").raise_for_status()
+        try:
+            assert uploading.wait(3)
+            state = client.get("/api/state").json()
+            assert state["can_cancel"]
+            client.post(f"/api/queue/{state['active_job']['id']}/cancel").raise_for_status()
+        finally:
+            release.set()
+        assert wait_state(client, "idle")["history"][0]["status"] == "cancelled"
+        assert "M29" in sd_printer.frames and "M24" not in sd_printer.frames
+        assert f"M30 /{sd_printer.sd_file}" in sd_printer.frames
+
+
 def test_sd_interrupted_upload_can_reconnect_without_starting_partial_job(
     tmp_path, sd_printer, monkeypatch
 ):
@@ -347,12 +625,54 @@ def test_sd_interrupted_upload_can_reconnect_without_starting_partial_job(
             "/api/upload", files={"file": ("part.gcode", GCODE)}
         ).raise_for_status()
         client.post("/api/queue/start").raise_for_status()
-        assert wait_state(client, "disconnected")["history"][0]["status"] == "failed"
+        state = wait_state(client, "disconnected")
+        assert state["history"][0]["status"] == "failed"
+        assert state["last_error"].startswith(
+            "SD upload interrupted before the print started."
+        )
+        assert any(log["msg"].startswith("Uploading to SD: ") for log in state["logs"])
+        assert not any(log["msg"].startswith("Printing ") for log in state["logs"])
         assert sd_printer.sd_saving and not sd_printer.sd_active
         client.post("/api/printer/connect").raise_for_status()
         assert wait_state(client, "idle")["sd_card"] == "ready"
         assert not sd_printer.sd_saving
         assert "M24" not in sd_printer.frames and "M112" not in sd_printer.frames
+
+
+def test_sd_rejected_batch_requires_reupload_without_batching(
+    tmp_path, sd_printer, monkeypatch
+):
+    write = sd_printer.write
+    batches = []
+
+    def reject_batch(data):
+        if sd_printer.sd_saving and len(data.lstrip(b"\n").splitlines()) > 1:
+            line = data.partition(b" ")[0][1:]
+            batches.append(line)
+            sd_printer.responses.extend((b"Resend: " + line + b"\n", b"ok\n"))
+            return len(data)
+        return write(data)
+
+    monkeypatch.setattr(sd_printer, "write", reject_batch)
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        client.post("/api/printer/connect").raise_for_status()
+        client.post(
+            "/api/upload", files={"file": ("part.gcode", GCODE)}
+        ).raise_for_status()
+        client.post("/api/queue/start").raise_for_status()
+        state = wait_state(client, "disconnected")
+        assert "Retry from History to upload one command at a time" in state["last_error"]
+        assert "M24" not in sd_printer.frames
+        failed_id = state["history"][0]["id"]
+        client.post("/api/printer/connect").raise_for_status()
+        client.post(f"/api/history/{failed_id}/requeue").raise_for_status()
+        client.post("/api/queue/start").raise_for_status()
+        wait_state(client, "printing")
+        assert len(batches) == 1
+        assert sd_printer.frames.count("M24") == 1
 
 
 def test_serial_resends_current_frame_and_latches_stop(printer):
@@ -370,6 +690,50 @@ def test_serial_resends_current_frame_and_latches_stop(printer):
         with pytest.raises(InterruptedError):
             session.send_command("G28")
         assert printer.frames[-1] == "M112"
+
+
+def test_safe_stop_homes_axes_parks_and_disables_motors(printer):
+    with MarlinPrinter("TEST", ack_timeout=0.25) as session:
+        session.safe_stop()
+        assert {
+            "M400",
+            "M104 S0",
+            "M140 S0",
+            "M107",
+            "G28 X Y Z",
+            "G1 Z30 F600",
+            "G1 X0 Y0 F3000",
+            "M84",
+        }.issubset(printer.frames)
+
+
+def test_cancel_last_usb_job_parks_without_m112(tmp_path, printer):
+    printer.block_stream.clear()
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+    )
+    with TestClient(create_app(manager), base_url="http://localhost") as client:
+        client.post("/api/printer/connect").raise_for_status()
+        job = client.post(
+            "/api/upload", files={"file": ("part.gcode", GCODE)}
+        ).json()["job"]
+        client.post("/api/queue/start").raise_for_status()
+        assert printer.waiting.wait(timeout=2)
+        client.post(f"/api/queue/{job['id']}/cancel").raise_for_status()
+        printer.responses.append(b"ok\n")
+        state = wait_state(client, "awaiting_clear")
+        assert not state["queue"]
+        assert state["history"][0]["status"] == "cancelled"
+        assert {
+            "G28 X Y Z",
+            "G1 Z30 F600",
+            "G1 X0 Y0 F3000",
+            "M84",
+        }.issubset(printer.frames)
+        assert "M112" not in printer.frames
 
 
 def test_api_upload_queue_gate_and_history(tmp_path, printer):
@@ -440,8 +804,9 @@ def test_api_upload_queue_gate_and_history(tmp_path, printer):
             previous_clear_id = clear_id
         state = wait_state(client, "idle")
         assert [item["completed_copies"] for item in state["history"]] == [1, 2]
-        assert "M84" not in printer.frames
-        assert "G1 Y0 F1200" not in printer.frames
+        assert "M84" in printer.frames
+        assert "G1 Z30 F600" in printer.frames
+        assert "G1 X0 Y0 F3000" in printer.frames
         assert client.post(f"/api/history/{first['id']}/requeue").status_code == 200
         assert (
             client.post(

@@ -1,6 +1,6 @@
-# Kobra Neo Queue
+# ForgeQueue
 
-Run a local print queue for an Anycubic Kobra Neo on Marlin. Use the web studio to print from the printer’s microSD card and monitor progress over USB. Use the CLI to stream a batch of G-code files or watch a folder.
+Run a local print queue for supported 3D printers. The built-in Anycubic Kobra Neo profile uses Marlin, USB serial, and the printer microSD card. Use the web studio to monitor and control a printer or use the CLI to stream a batch of G-code files or watch a folder.
 
 ## Start the web studio
 
@@ -11,11 +11,15 @@ make web
 
 Run `make` for the common commands and the grouped list of printer, batch, and development tools.
 
-Open [localhost:8765](http://127.0.0.1:8765). Click **Connect** for CH340 auto-detection or enter a serial port such as `COM3` or `/dev/ttyUSB0`. Use **Queue → Add G-code** to upload a sliced file, then click **Start** in **Monitor**.
+Open [localhost:8765](http://127.0.0.1:8765). The web studio starts CH340 detection automatically and retries while disconnected. Use **Settings → Serial Port** to choose a detected device when multiple printers are attached. Use **Queue → Add G-code** to upload a sliced file, then click **Start** in **Monitor**.
 
-Leave a readable microSD card in the printer and look for **SD ready** in the header. ForgeQueue shows **Uploading to SD** while it copies the complete job over USB. The printer takes over once the dashboard shows **Printing**. From then on, the printer can finish with the browser closed, the server stopped, or USB unplugged. Keep the printer powered and the card inserted. [Marlin media printing](https://marlinfw.org/docs/features/media_printing.html)
+Leave a readable microSD card in the printer and look for **SD ready** in the header. ForgeQueue shows **Uploading to SD** and live command-by-command transfer progress while it copies the complete job over USB. The printer takes over once the dashboard shows **Printing**. From then on, the printer can finish with the browser closed, the server stopped, or USB unplugged. Keep the printer powered and the card inserted. [Marlin media printing](https://marlinfw.org/docs/features/media_printing.html)
 
-If USB drops during an SD print, ForgeQueue retries the printer connection automatically. It also checks for the SD print when the server restarts, using the last port and baud rate. **Disconnect** leaves USB disconnected until you choose **Connect** or restart the server. A recovered print appears in Monitor. Inspect and clear the bed before starting another job. Follow-up copies, cooldown monitoring, and automatic push-off require the studio to stay connected. Use the printer controls to manage a print that was started at the printer or rediscovered after reconnecting.
+ForgeQueue sends Kobra Neo SD uploads in small batches. If the printer rejects a batch, wait for ForgeQueue to reconnect, then requeue the job from History. The retry uploads one command at a time.
+
+Choose **USB streaming** in **Queue → Print mode** to start without copying the file to the card. Keep ForgeQueue and USB connected throughout a streamed print. Choose **Standalone SD** when the printer needs to finish independently. The launch flags set the initial mode when ForgeQueue restarts.
+
+If USB drops, ForgeQueue retries the connection and checks for a running SD print. **Disconnect** intentionally stops retries until you click **Connect**. Monitor can pause, resume, cancel, and tune SD jobs after reconnect, including prints started from the printer. Inspect and clear the bed before starting another job. Follow-up copies, cooldown, and automatic push-off require the original queue worker to stay connected.
 
 ![ForgeQueue dashboard during a simulated print](docs/screenshots/dashboard-dark.png)
 
@@ -53,6 +57,8 @@ Use **Monitor → Motion and extrusion → Test Dry-Sweep** with an empty bed an
 
 **Cancel** requests a firmware abort during an SD print. ForgeQueue turns off the heaters and part fan after the printer confirms the stop. Clear the bed, then start the remaining queue when ready.
 
+When a controlled stop completes and no queued jobs remain, ForgeQueue drains buffered commands, turns off heaters and fan, retracts hot filament, lifts Z, homes all axes, parks at X0/Y0 with Z at 30 mm, and disables motors. It does this for final queue completion and last-job cancellation. When jobs remain, it stops the current job without parking so the bed-clear workflow can continue safely.
+
 **Cancel operation** appears while calibration or maintenance is active, including between paper-test steps. ForgeQueue lets the current firmware command finish, skips the remaining commands, and turns off both heaters. A running PID tune or probing command can take time to finish.
 
 **Emergency stop** writes `M112`, stops the host queue, and latches the session. Reset the printer and disconnect and reconnect the studio before continuing. Inspect the bed after an interrupted print. Firmware with Marlin's emergency parser can process `M112` during blocking commands. Use the printer's physical controls or power switch if firmware or USB stops responding.
@@ -73,6 +79,24 @@ uv run kobra-queue web --host 127.0.0.1 --web-port 8765
 CLI queue mode uses automatic ejection. `--skip-final-eject` skips ejection on the last copy of an explicit batch. Folder mode moves files to `done/` after printing and ejection. To feed watch mode, finish copying each file under a temporary extension and rename it to `.gcode` when ready.
 
 **Pause** asks the printer to pause reading from its SD card. The printer can still execute buffered moves while they drain. The console supports one G-code command per submission. During printing, only status and live tuning commands are accepted. Use **Calibration** for bed mesh, auto-level, paper-test offset, PID autotune, and filament service. Jogging and EEPROM save are under **Monitor → Motion and extrusion**. Use the up and down arrow keys in the console to recall commands. Features depend on the firmware build. See [FIRMWARE.md](FIRMWARE.md).
+
+## Printer and connection extensions
+
+Printer implementations live in `src/kobra_queue/printers/`; connection transports live in `src/kobra_queue/connections/`. Profiles support nested `parent_id` and `hierarchy` metadata, such as `Anycubic / Kobra / Kobra Neo` or `USB / Serial / USB Serial`.
+
+- `kobra-neo` is the default built-in printer profile.
+- `usb-serial` is the default built-in connection profile.
+- `stub` is a selectable placeholder in both extension registries. It fails clearly and opens no hardware connection.
+
+Select extensions in the web Studio settings or on the CLI:
+
+```bash
+uv run kobra-queue web --printer kobra-neo --connection usb-serial
+uv run kobra-queue web --printer stub --connection stub
+make web PRINTER=kobra-neo CONNECTION=usb-serial
+```
+
+Third-party packages can register `kobra_queue.printers` and `kobra_queue.connections` entry points. Each entry point may expose one `PrinterProfile`/`ConnectionProfile` or a `PROFILES` iterable. The built-in profiles remain the fallback and default.
 
 ## Development
 

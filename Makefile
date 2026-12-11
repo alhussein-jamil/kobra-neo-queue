@@ -1,8 +1,10 @@
-# Anycubic Kobra Neo — Continuous Print Queue & Live Web Dashboard
+# ForgeQueue — Extensible Printer Queue & Live Web Dashboard
 # Usage: make <target> [VAR=value]
 
 PORT       ?=
 BAUD       ?= 115200
+PRINTER    ?= kobra-neo
+CONNECTION ?= usb-serial
 WEB_PORT   ?= 8765
 HOST       ?= 127.0.0.1
 PIPELINE   ?=
@@ -11,6 +13,8 @@ SWEEP_Z    ?= 2.0
 Z_OFFSET   ?= -3.00
 
 PORT_FLAG  := $(if $(PORT),--port $(PORT),)
+PRINTER_FLAG := --printer $(PRINTER)
+CONNECTION_FLAG := --connection $(CONNECTION)
 PIPE_FLAG  := $(if $(filter 1,$(PIPELINE)),--pipeline,)
 
 .DEFAULT_GOAL := help
@@ -44,10 +48,10 @@ orca: ## Install the preset in the active OrcaSlicer profile
 	uv run --locked python scripts/install_orca_preset.py
 
 web: ## Start live multi-user web dashboard (LAN + mobile accessible)
-	uv run kobra-queue web $(PIPE_FLAG) $(PORT_FLAG) --baud $(BAUD) --host $(HOST) --web-port $(WEB_PORT) --eject-temp $(EJECT_TEMP) --sweep-z $(SWEEP_Z)
+	uv run kobra-queue web $(PIPE_FLAG) $(PORT_FLAG) $(PRINTER_FLAG) $(CONNECTION_FLAG) --baud $(BAUD) --host $(HOST) --web-port $(WEB_PORT) --eject-temp $(EJECT_TEMP) --sweep-z $(SWEEP_Z)
 
 web-local: ## Start live web dashboard on localhost only
-	uv run kobra-queue web $(PIPE_FLAG) $(PORT_FLAG) --baud $(BAUD) --host 127.0.0.1 --web-port $(WEB_PORT) --eject-temp $(EJECT_TEMP) --sweep-z $(SWEEP_Z)
+	uv run kobra-queue web $(PIPE_FLAG) $(PORT_FLAG) $(PRINTER_FLAG) $(CONNECTION_FLAG) --baud $(BAUD) --host 127.0.0.1 --web-port $(WEB_PORT) --eject-temp $(EJECT_TEMP) --sweep-z $(SWEEP_Z)
 
 simulate: ## Launch the studio with an isolated virtual printer
 	uv run kobra-queue web --simulate --web-port $(WEB_PORT)
@@ -55,18 +59,18 @@ simulate: ## Launch the studio with an isolated virtual printer
 # Batch printing
 
 run: ## Run folder queue (queue/ -> done/) with automated cooldown & push-off
-	uv run kobra-queue run $(PIPE_FLAG) $(PORT_FLAG) --baud $(BAUD) --eject-temp $(EJECT_TEMP) --sweep-z $(SWEEP_Z)
+	uv run kobra-queue run $(PIPE_FLAG) $(PORT_FLAG) $(PRINTER_FLAG) $(CONNECTION_FLAG) --baud $(BAUD) --eject-temp $(EJECT_TEMP) --sweep-z $(SWEEP_Z)
 
 watch: ## Watch queue/ continuously for new .gcode files
-	uv run kobra-queue run $(PIPE_FLAG) $(PORT_FLAG) --baud $(BAUD) --eject-temp $(EJECT_TEMP) --sweep-z $(SWEEP_Z) --watch
+	uv run kobra-queue run $(PIPE_FLAG) $(PORT_FLAG) $(PRINTER_FLAG) $(CONNECTION_FLAG) --baud $(BAUD) --eject-temp $(EJECT_TEMP) --sweep-z $(SWEEP_Z) --watch
 
 # Printer tools
 
 check: ## Verify COM port, M115 firmware info, and M105 temperatures
-	uv run kobra-queue check $(PORT_FLAG) --baud $(BAUD)
+	uv run kobra-queue check $(PORT_FLAG) $(PRINTER_FLAG) $(CONNECTION_FLAG) --baud $(BAUD)
 
 dry-sweep: ## Home (G28) and run push-off sweep with heaters off
-	uv run kobra-queue dry-sweep $(PORT_FLAG) --baud $(BAUD) --sweep-z $(SWEEP_Z)
+	uv run kobra-queue dry-sweep $(PORT_FLAG) $(PRINTER_FLAG) $(CONNECTION_FLAG) --baud $(BAUD) --sweep-z $(SWEEP_Z)
 
 mesh: ## Print current M420 V bed leveling mesh from printer
 	uv run python -c "from kobra_queue.marlin import MarlinPrinter, find_ch340_port; p = MarlinPrinter('$(PORT)' or find_ch340_port(), $(BAUD)); p.connect(); print('\n'.join(p.send_command('M420 V'))); p.close()"

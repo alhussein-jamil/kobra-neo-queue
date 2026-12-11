@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from urllib.parse import urlsplit
 
 from fastapi import (
@@ -27,8 +27,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.responses import Response
 
+from .connections import list_connection_profiles
 from .controller import MAX_COPIES, OperatorError, PrinterManager, QueueItem
 from .marlin import MarlinError
+from .printers import PrinterExtensionError, list_printer_profiles
 from .runner import filter_gcode_for_options  # noqa: F401
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -88,6 +90,11 @@ class QuantityRequest(BaseModel):
 
 class ReorderRequest(BaseModel):
     order: list[str] = Field(max_length=10000)
+
+
+class PrinterSelectRequest(BaseModel):
+    printer_id: str = Field(min_length=1, max_length=100)
+    connection_id: str | None = Field(None, min_length=1, max_length=100)
 
 
 def _local_origin(host: str, origin: str | None) -> bool:
@@ -150,6 +157,10 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
     @app.exception_handler(OperatorError)
     async def operator_error(request: Request, exc: OperatorError):
         return JSONResponse({"detail": str(exc)}, exc.status)
+
+    @app.exception_handler(PrinterExtensionError)
+    async def printer_extension_error(request: Request, exc: PrinterExtensionError):
+        return JSONResponse({"detail": str(exc)}, 400)
 
     @app.exception_handler(MarlinError)
     @app.exception_handler(OSError)
@@ -275,12 +286,64 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
     def requeue(job_id: str, submitted_by: str = "User"):
         return job_response(manager.requeue_history(job_id, submitted_by))
 
+    @app.get("/api/printer/ports")
+    def printer_ports():
+        return {
+            "ports": manager.connection_profile.list_ports(),
+            "printers": [
+                profile.public_data() for profile in list_printer_profiles()
+            ],
+            "connections": [
+                profile.public_data() for profile in list_connection_profiles()
+            ],
+            "selected_printer": manager.printer_profile.id,
+            "selected_connection": manager.connection_profile.id,
+            "selected": manager.snapshot()["port"] or manager.port,
+        }
+
+    @app.get("/api/printer/extensions")
+    def printer_extensions():
+        return {
+            "printers": [
+                profile.public_data() for profile in list_printer_profiles()
+            ],
+            "connections": [
+                profile.public_data() for profile in list_connection_profiles()
+            ],
+            "selected": manager.printer_profile.id,
+            "selected_connection": manager.connection_profile.id,
+        }
+
+    @app.post("/api/printer/select")
+    def select_printer(req: PrinterSelectRequest):
+        printer = manager.select_printer(req.printer_id)
+        connection = (
+            manager.select_connection(req.connection_id)
+            if req.connection_id
+            else manager.connection_profile.public_data()
+        )
+        return {
+            "ok": True,
+            "printer": printer,
+            "connection": connection,
+        }
+
     @app.post("/api/printer/connect")
     def connect(
         port: str | None = Query(None, max_length=200),
         baud: int | None = Query(None, ge=9600, le=1000000),
+        printer_id: str | None = Query(None, max_length=100),
+        connection_id: str | None = Query(None, max_length=100),
     ):
-        return {"ok": True, "port": manager.connect(port, baud)}
+        return {
+            "ok": True,
+            "port": manager.connect(
+                port,
+                baud,
+                printer_id,
+                connection_id,
+            ),
+        }
 
     @app.post("/api/queue/bed-clear")
     def bed_clear(req: BedClearRequest | None = None):
@@ -321,6 +384,11 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
     @app.post("/api/printer/gcode")
     def gcode(req: GcodeRequest):
         return {"lines": manager.send_manual_gcode(req.command)}
+
+    @app.post("/api/settings/print-mode")
+    def set_print_mode(mode: Literal["usb", "sd"]):
+        manager.set_print_mode(mode)
+        return {"ok": True}
 
     @app.post("/api/settings/options")
     def options(req: OptionsRequest):
