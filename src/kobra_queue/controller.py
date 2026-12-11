@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -10,25 +11,62 @@ import tempfile
 import threading
 import time
 import uuid
+from bisect import bisect_right
 from collections import deque
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, Callable
+from typing import BinaryIO
 
-from .gcode import command_word, parse_gcode_preview, strip_gcode_line, validate_command
-from .marlin import MarlinCommandError, MarlinError, MarlinPrinter, Temperatures, find_ch340_port, parse_bed_mesh
+from .gcode import (
+    GcodePreview,
+    command_word,
+    parse_gcode_preview,
+    strip_gcode_line,
+    validate_command,
+)
+from .marlin import (
+    BedMesh,
+    MarlinCommandError,
+    MarlinError,
+    MarlinPrinter,
+    Temperatures,
+    find_ch340_port,
+    parse_bed_mesh,
+)
 from .power import prevent_windows_sleep
 from .runner import (
-    SweepConfig, cooldown_and_eject, park_after_print, print_file, send,
-    shutdown_heaters, stop_after_failure, execute_dry_sweep, wait_for_cooling,
+    SweepConfig,
+    cooldown_and_eject,
+    execute_dry_sweep,
+    park_after_print,
+    print_file,
+    send,
+    shutdown_heaters,
+    stage_print_file,
+    stop_after_failure,
+    wait_for_cooling,
 )
+from .sd import SDPrint, card_ready, delete_staged_file, sd_status
 
 logger = logging.getLogger(__name__)
 MAX_COPIES = 999
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
-LIVE_COMMANDS = {"M104", "M105", "M106", "M107", "M114", "M140", "M220", "M221", "M290", "M500", "M900"}
+LIVE_COMMANDS = {
+    "M104",
+    "M105",
+    "M106",
+    "M107",
+    "M114",
+    "M140",
+    "M220",
+    "M221",
+    "M290",
+    "M500",
+    "M900",
+}
 
 
 class OperatorError(RuntimeError):
@@ -60,11 +98,16 @@ class QueueItem:
     status: str = "queued"
     elapsed_seconds: float = 0
     completed_at: str | None = None
-    created_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    created_at: str = field(
+        default_factory=lambda: datetime.now().isoformat(timespec="seconds")
+    )
 
-
-    def public_data(self) -> dict:
-        return {key: value for key, value in asdict(self).items() if key not in {"filepath", "file_version"}}
+    def public_data(self) -> dict[str, object]:
+        return {
+            key: value
+            for key, value in asdict(self).items()
+            if key not in {"filepath", "file_version"}
+        }
 
 
 @dataclass
@@ -76,16 +119,31 @@ class QueueOptions:
     cooldown_before_manual_clear: bool = False
 
 
+@dataclass(frozen=True)
+class SDRecovery:
+    port: str | None = None
+    baud: int | None = None
+    sd_file: str = ""
+    filename: str = ""
+
+
 class PrinterManager:
     def __init__(
-        self, port: str | None = None, baud: int = 115200, sweep: SweepConfig = SweepConfig(),
-        upload_dir: Path = Path("queue"), sliced_dir: Path = Path("sliced_gripper"),
-        *, printer_factory: Callable[..., MarlinPrinter] = MarlinPrinter, simulated: bool = False,
+        self,
+        port: str | None = None,
+        baud: int = 115200,
+        sweep: SweepConfig | None = None,
+        upload_dir: Path = Path("queue"),
+        sliced_dir: Path = Path("sliced_gripper"),
+        *,
+        printer_factory: Callable[..., MarlinPrinter] = MarlinPrinter,
+        simulated: bool = False,
         pipeline: bool = False,
+        usb_stream: bool = False,
     ) -> None:
         self.port = port
         self.baud = baud
-        self.sweep = sweep
+        self.sweep = sweep or SweepConfig()
         self.options = QueueOptions()
         self.upload_dir = upload_dir.resolve()
         self.sliced_dir = sliced_dir.resolve()
@@ -93,6 +151,13 @@ class PrinterManager:
         self._factory = printer_factory
         self.simulated = simulated
         self.pipeline = pipeline
+        self.use_sd = not (usb_stream or pipeline or simulated)
+        self.sd_card = "unknown"
+        self.sd_progress: SDPrint | None = None
+        self._sd_bed_check = self.upload_dir / ".sd-print"
+        self._sd_recovery = self._read_sd_recovery() if self.use_sd else None
+        self._reconnect_sd = self._sd_recovery is not None
+        self._next_sd_probe = 0.0
         self._skip_cooldown = threading.Event()
         self._condition = threading.Condition()
         self._io = threading.Lock()
@@ -109,7 +174,7 @@ class PrinterManager:
         self._snapshot_sequence = 0
         self._studio_id = uuid.uuid4().hex
         self._log_sequence = 0
-        self._preview_cache: dict[Path, tuple[tuple[int, int, int], dict]] = {}
+        self._preview_cache: dict[Path, tuple[tuple[int, int, int], GcodePreview]] = {}
         self.queue: list[QueueItem] = []
         self.history: deque[QueueItem] = deque(maxlen=50)
         self.active: QueueItem | None = None
@@ -120,12 +185,19 @@ class PrinterManager:
         self.firmware = ""
         self.paper_test_active = False
         self.z_offset = 0.0
-        self.bed_mesh: dict | None = None
-        self.tune = {"speed_pct": 100, "flow_pct": 100, "fan_pct": 0, "linear_advance_k": 0.0}
-        self.temps = dict.fromkeys(("hotend", "hotend_target", "bed", "bed_target"), 0.0)
-        self.temp_history: deque[dict] = deque(maxlen=120)
-        self.logs: deque[dict] = deque(maxlen=100)
-        self.pos = dict.fromkeys(("x", "y", "z"), 0.0)
+        self.bed_mesh: BedMesh | None = None
+        self.tune: dict[str, float | int] = {
+            "speed_pct": 100,
+            "flow_pct": 100,
+            "fan_pct": 0,
+            "linear_advance_k": 0.0,
+        }
+        self.temps: dict[str, float] = dict.fromkeys(
+            ("hotend", "hotend_target", "bed", "bed_target"), 0.0
+        )
+        self.temp_history: deque[dict[str, float | str]] = deque(maxlen=120)
+        self.logs: deque[dict[str, object]] = deque(maxlen=100)
+        self.pos: dict[str, float] = dict.fromkeys(("x", "y", "z"), 0.0)
         self.sent_cmds = self.current_layer = 0
         self.job_started_at = 0.0
 
@@ -133,33 +205,194 @@ class PrinterManager:
         logger.log(getattr(logging, level), "%s", message)
         with self._condition:
             self._log_sequence += 1
-            self.logs.append({"id": self._log_sequence, "ts": datetime.now().strftime("%H:%M:%S"), "level": level, "msg": message})
+            self.logs.append(
+                {
+                    "id": self._log_sequence,
+                    "ts": datetime.now().strftime("%H:%M:%S"),
+                    "level": level,
+                    "msg": message,
+                }
+            )
 
-    def start_monitor(self) -> None:
+    def start_monitor(self) -> bool:
         with self._condition:
             if self._poller is None:
                 self._poller = threading.Thread(target=self._monitor, daemon=True)
                 self._poller.start()
+            return self._reconnect_sd
 
     def _monitor(self) -> None:
         while not self._closing.wait(3):
+            with self._condition:
+                reconnect = (
+                    self._reconnect_sd
+                    and self.state == "disconnected"
+                    and self._thread is None
+                )
+                recovery = self._sd_recovery
+            if reconnect:
+                try:
+                    self.connect(
+                        recovery.port if recovery else None,
+                        recovery.baud if recovery else None,
+                    )
+                except OperatorError:
+                    pass  # The connection error is available in the dashboard while retrying.
+                continue
             if not self._io.acquire(blocking=False):
                 continue
             try:
                 with self._condition:
-                    printer = self._printer if self.state in {"idle", "awaiting_clear"} else None
+                    printer = (
+                        self._printer
+                        if self.state in {"idle", "awaiting_clear", "sd_external"}
+                        else None
+                    )
                 if printer is not None:
                     try:
+                        if self.use_sd:
+                            self._check_sd(printer)
                         self._record_temp(printer.get_temperatures())
-                    except Exception as exc:
-                        self._fail(printer, exc)
+                    except Exception as exc:  # noqa: BLE001
+                        if self.use_sd:
+                            self._lose_connection(printer, exc)
+                        else:
+                            self._fail(printer, exc)
             finally:
                 self._io.release()
 
-    def shutdown(self) -> None:
-        self._closing.set()
+    def _read_sd_recovery(self) -> SDRecovery | None:
         try:
-            self._stop_session(only_if_active=True)
+            data = self._sd_bed_check.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        try:
+            return SDRecovery(**json.loads(data)) if data else SDRecovery()
+        except (ValueError, TypeError):
+            return SDRecovery()
+
+    def _remember_sd_print(
+        self, printer: MarlinPrinter, sd_file: str = "", filename: str = ""
+    ) -> None:
+        recovery = SDRecovery(printer.port, printer.baud, sd_file, filename)
+        staging: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.upload_dir, delete=False
+            ) as file:
+                staging = Path(file.name)
+                json.dump(asdict(recovery), file)
+            staging.replace(self._sd_bed_check)
+        finally:
+            if staging is not None:
+                staging.unlink(missing_ok=True)
+        self._sd_recovery = recovery
+
+    def _clear_sd_recovery(self) -> None:
+        self._sd_bed_check.unlink(missing_ok=True)
+        self._sd_recovery = None
+
+    def _check_sd(self, printer: MarlinPrinter) -> None:
+        with self._condition:
+            probe = (
+                self.state in {"connecting", "sd_external"}
+                or time.monotonic() >= self._next_sd_probe
+            )
+            card = self.sd_card
+        try:
+            status = sd_status(printer, include_filename=True)
+        except MarlinCommandError:
+            if printer.sd_print_active:
+                raise
+            card = "unsupported"
+            status = None
+        else:
+            if status is not None:
+                card = "ready"
+            else:
+                if printer.sd_print_active or (
+                    self.state == "connecting" and self._sd_recovery is not None
+                ):
+                    printer.send_command("M400")
+                if probe:
+                    card = "ready" if card_ready(printer) else "missing"
+        with self._condition:
+            if self.state not in {
+                "connecting",
+                "idle",
+                "awaiting_clear",
+                "sd_external",
+            }:
+                return
+            printer.sd_print_active = status is not None
+            self.sd_card = card
+            self.sd_progress = status
+            if probe:
+                self._next_sd_probe = time.monotonic() + (15 if card == "ready" else 3)
+            if status is not None:
+                if self._sd_recovery is None:
+                    self._remember_sd_print(printer)
+                recovery = self._sd_recovery
+                selected = status.filename.split(" ", 1)[0].lstrip("/")
+                if (
+                    recovery
+                    and recovery.filename
+                    and selected.casefold() == recovery.sd_file.casefold()
+                ):
+                    self.sd_progress = replace(status, filename=recovery.filename)
+                    if (printer.port, printer.baud) != (recovery.port, recovery.baud):
+                        self._remember_sd_print(
+                            printer, recovery.sd_file, recovery.filename
+                        )
+                self.state = "sd_external"
+            elif self.state == "sd_external" or (
+                self._sd_recovery is not None and not self.clear_prompt
+            ):
+                self._require_bed_clear(
+                    "Inspect the bed after the SD print and confirm it is clear."
+                )
+                self.state = "awaiting_clear"
+
+    def _lose_connection(self, printer: MarlinPrinter, exc: BaseException) -> None:
+        with self._condition:
+            if self._printer is not printer or self.state in {
+                "stopping",
+                "stopped",
+                "disconnecting",
+            }:
+                return
+            try:
+                printer.close()
+            except OSError as close_error:
+                logger.debug("Error closing lost serial connection: %s", close_error)
+            self._printer = None
+            self.sd_card = "unknown"
+            self.sd_progress = None
+            self.state = "disconnected"
+            self.last_error = str(exc)
+            self._reconnect_sd = self._sd_recovery is not None
+        self._log(str(exc), "ERROR")
+
+    def shutdown(self) -> None:
+        with self._condition:
+            self._closing.set()
+            printer = self._printer
+            detach = printer is not None and (
+                printer.sd_print_active
+                or self.state == "uploading"
+                or (
+                    self.use_sd
+                    and self.state in {"connecting", "idle", "awaiting_clear"}
+                )
+            )
+            if detach:
+                self.state = "disconnecting"
+                if printer is not None:
+                    printer.detach()
+            self._condition.notify_all()
+        try:
+            if not detach:
+                self._stop_session(only_if_active=True)
         except (OSError, MarlinError) as exc:
             self._log(f"Shutdown could not send M112: {exc}", "ERROR")
         for thread in (self._thread, self._poller):
@@ -178,42 +411,66 @@ class PrinterManager:
         with self._condition:
             self._temp_sample_time = time.monotonic()
             self.temps = asdict(temperatures)
-            self.temp_history.append({
-                "ts": datetime.now().strftime("%H:%M:%S"),
-                "h": temperatures.hotend, "ht": temperatures.hotend_target,
-                "b": temperatures.bed, "bt": temperatures.bed_target,
-            })
+            self.temp_history.append(
+                {
+                    "ts": datetime.now().strftime("%H:%M:%S"),
+                    "h": temperatures.hotend,
+                    "ht": temperatures.hotend_target,
+                    "b": temperatures.bed,
+                    "bt": temperatures.bed_target,
+                }
+            )
 
     def _record_pos(self, x: float, y: float, z: float) -> None:
         with self._condition:
             self.pos = {"x": x, "y": y, "z": z}
+
+    def _record_position_reply(self, lines: list[str]) -> None:
+        for line in lines:
+            values = re.findall(
+                r"\b([XYZ]):\s*([+-]?\d+(?:\.\d+)?)", line.split(" Count", 1)[0]
+            )
+            if len(values) == 3:
+                with self._condition:
+                    self.pos = {axis.lower(): float(value) for axis, value in values}
+                return
 
     def connect(self, port: str | None = None, baud: int | None = None) -> str:
         with self._condition:
             if self.state == "idle" and self._printer is not None:
                 return self._printer.port
             if self.state != "disconnected" or self._closing.is_set():
-                raise OperatorError("Disconnect the previous session before connecting.")
+                raise OperatorError(
+                    "Disconnect the previous session before connecting."
+                )
             self.state = "connecting"
-            self.last_error = ""
             self._temp_sample_time = None
             self._stop.clear()
         printer = None
         with self._io:
             try:
-                resolved = "Simulator" if self.simulated else (port or self.port or find_ch340_port())
+                resolved = (
+                    "Simulator"
+                    if self.simulated
+                    else (port or self.port or find_ch340_port())
+                )
                 printer = self._factory(resolved, baud=baud or self.baud)
                 printer.pipeline = self.pipeline
                 printer.on_temperature = self._record_temp
                 with self._condition:
-                    if self._stop.is_set():
+                    if self._stop.is_set() or self._closing.is_set():
                         raise InterruptedError("Printer stopped.")
                     self._printer = printer
                 printer.connect()
                 firmware_info = printer.get_firmware_info()
                 firmware = next(
-                    (line.partition("FIRMWARE_NAME:")[2].split("SOURCE_CODE_URL:", 1)[0].strip()
-                     for line in firmware_info if "FIRMWARE_NAME:" in line),
+                    (
+                        line.partition("FIRMWARE_NAME:")[2]
+                        .split("SOURCE_CODE_URL:", 1)[0]
+                        .strip()
+                        for line in firmware_info
+                        if "FIRMWARE_NAME:" in line
+                    ),
                     "",
                 )
                 if not firmware:
@@ -236,11 +493,16 @@ class PrinterManager:
                 except MarlinCommandError as exc:
                     logger.debug("M420 V read unavailable: %s", exc)
                     mesh = None
+                if self.use_sd:
+                    self._check_sd(printer)
                 with self._condition:
                     self._check_stopped()
+                    self.last_error = ""
+                    self._reconnect_sd = False
                     self.firmware = firmware
                     self.bed_mesh = mesh
-                    self.state = "awaiting_clear" if self.clear_prompt else "idle"
+                    if self.state == "connecting":
+                        self.state = "awaiting_clear" if self.clear_prompt else "idle"
             except BaseException as exc:
                 if printer is not None:
                     printer.close()
@@ -257,22 +519,48 @@ class PrinterManager:
 
     def disconnect(self) -> None:
         with self._condition:
-            if (self.state not in {"idle", "disconnected", "awaiting_clear", "stopped", "error"}
-                    or self._thread is not None or self.paper_test_active):
-                raise OperatorError("Finish or stop the active operation before disconnecting.")
+            printer = self._printer
+            detach = (
+                printer is not None
+                and printer.sd_print_active
+                and self.state
+                in {
+                    "printing",
+                    "paused",
+                    "sd_external",
+                }
+            )
+            if not detach and (
+                self.state
+                not in {"idle", "disconnected", "awaiting_clear", "stopped", "error"}
+                or self._thread is not None
+                or self.paper_test_active
+            ):
+                raise OperatorError(
+                    "Finish or stop the active operation before disconnecting."
+                )
             self.state = "disconnecting"
+            self._reconnect_sd = False
+            if detach:
+                if printer is not None:
+                    printer.detach()
+                self._condition.notify_all()
         with self._io, self._condition:
             try:
                 if self._printer is not None:
                     self._printer.close()
             finally:
                 self._printer = None
+                self.sd_card = "unknown"
+                self.sd_progress = None
                 self.state = "disconnected"
 
     def _stop_session(self, *, only_if_active: bool = False) -> None:
         with self._condition:
             printer = self._printer
-            if self.state in {"stopping", "stopped"} or (only_if_active and (printer is None or self.state == "error")):
+            if self.state in {"stopping", "stopped"} or (
+                only_if_active and (printer is None or self.state == "error")
+            ):
                 return
             if printer is None and self.state != "connecting":
                 raise OperatorError("Printer is disconnected.")
@@ -281,7 +569,9 @@ class PrinterManager:
             self._pending.clear()
             self.paper_test_active = False
             if self.active is not None:
-                self._require_bed_clear("Inspect the bed after the interrupted print. Confirm it is clear.")
+                self._require_bed_clear(
+                    "Inspect the bed after the interrupted print. Confirm it is clear."
+                )
             self.state = "stopping"
             self._condition.notify_all()
         try:
@@ -314,7 +604,11 @@ class PrinterManager:
         if self._closing.is_set() or self.state != "idle" or self._thread is not None:
             raise OperatorError(f"Printer is {self.state.replace('_', ' ')}.")
         if self.paper_test_active != paper:
-            raise OperatorError("Finish the paper test first." if not paper else "Start the paper test first.")
+            raise OperatorError(
+                "Finish the paper test first."
+                if not paper
+                else "Start the paper test first."
+            )
         assert self._printer is not None
         return self._printer
 
@@ -337,7 +631,9 @@ class PrinterManager:
                 if self.state == "working":
                     self.state = "idle"
 
-    def _action(self, action: Callable[[MarlinPrinter], None], *, paper: bool = False) -> None:
+    def _action(
+        self, action: Callable[[MarlinPrinter], None], *, paper: bool = False
+    ) -> None:
         with self._condition:
             printer = self._idle(paper=paper)
             self.state = "calibrating"
@@ -377,7 +673,7 @@ class PrinterManager:
                     finally:
                         with self._condition:
                             self.paper_test_active = False
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     self._fail(printer, exc)
                 finally:
                     with self._condition:
@@ -401,14 +697,22 @@ class PrinterManager:
             if self.state == "idle" and self.paper_test_active:
                 self._action(lambda _: None, paper=True)
             elif self.state != "calibrating":
-                raise OperatorError("No calibration or maintenance operation is active.")
+                raise OperatorError(
+                    "No calibration or maintenance operation is active."
+                )
             self.state = "cancelling_operation"
 
     @staticmethod
     def _filename(name: str) -> str:
-        if (not name or len(name.encode("utf-8")) > 240 or "/" in name or "\\" in name
-                or ":" in name or any(ord(char) < 32 for char in name)
-                or Path(name).suffix.lower() != ".gcode"):
+        if (
+            not name
+            or len(name.encode("utf-8")) > 240
+            or "/" in name
+            or "\\" in name
+            or ":" in name
+            or any(ord(char) < 32 for char in name)
+            or Path(name).suffix.lower() != ".gcode"
+        ):
             raise OperatorError("Expected a plain .gcode filename.", 400)
         return name
 
@@ -416,12 +720,17 @@ class PrinterManager:
         if not folder.is_dir():
             return []
         return sorted(
-            (path for path in folder.iterdir()
-             if path.suffix.lower() == ".gcode" and not path.is_symlink() and path.is_file()),
+            (
+                path
+                for path in folder.iterdir()
+                if path.suffix.lower() == ".gcode"
+                and not path.is_symlink()
+                and path.is_file()
+            ),
             key=lambda path: path.name.casefold(),
         )
 
-    def files(self) -> dict:
+    def files(self) -> dict[str, object]:
         with self._files:
             queued = self._library_files(self.upload_dir)
             sliced = self._library_files(self.sliced_dir)
@@ -430,9 +739,14 @@ class PrinterManager:
                 "sliced_gripper": [path.name for path in sliced],
                 "queue_dir": [path.name for path in queued],
                 "files": [
-                    {"name": name, "size_mb": round(path.stat().st_size / 1048576, 2),
-                     "source": path.parent.name}
-                    for name, path in sorted(by_name.items(), key=lambda item: item[0].casefold())
+                    {
+                        "name": name,
+                        "size_mb": round(path.stat().st_size / 1048576, 2),
+                        "source": path.parent.name,
+                    }
+                    for name, path in sorted(
+                        by_name.items(), key=lambda item: item[0].casefold()
+                    )
                 ],
             }
 
@@ -449,7 +763,7 @@ class PrinterManager:
         info = path.stat()
         return info.st_ino, info.st_mtime_ns, info.st_size
 
-    def get_preview(self, path: Path) -> dict:
+    def get_preview(self, path: Path) -> GcodePreview:
         with self._files:
             key = self._file_version(path)
             cached = self._preview_cache.get(path)
@@ -463,7 +777,7 @@ class PrinterManager:
             self._preview_cache[path] = key, preview
             return preview
 
-    def preview(self, name: str) -> dict:
+    def preview(self, name: str) -> GcodePreview:
         with self._files:
             return self.get_preview(self._find_file(name))
 
@@ -476,12 +790,20 @@ class PrinterManager:
             path.unlink()
             self._preview_cache.pop(path, None)
 
-    def _add_job(self, path: Path, copies: int, user: str, preview: dict) -> QueueItem:
+    def _add_job(
+        self, path: Path, copies: int, user: str, preview: GcodePreview
+    ) -> QueueItem:
         if not 1 <= copies <= MAX_COPIES or not preview["total_commands"]:
             raise OperatorError("Need nonempty G-code and 1–999 copies.", 400)
         job = QueueItem(
-            uuid.uuid4().hex, path.name, str(path), copies, user.strip()[:80] or "User",
-            self._file_version(path), preview["total_commands"], preview["total_layers"],
+            uuid.uuid4().hex,
+            path.name,
+            str(path),
+            copies,
+            user.strip()[:80] or "User",
+            self._file_version(path),
+            preview["total_commands"],
+            preview["total_layers"],
             preview["estimated_filament_mm"],
         )
         with self._condition:
@@ -499,9 +821,13 @@ class PrinterManager:
         name = self._filename(name)
         with self._files:
             path = self.upload_dir / name
-            if any((folder / name).exists() or (folder / name).is_symlink()
-                   for folder in (self.upload_dir, self.sliced_dir)):
-                path = path.with_name(f"{path.stem[:40]}-{uuid.uuid4().hex[:12]}{path.suffix}")
+            if any(
+                (folder / name).exists() or (folder / name).is_symlink()
+                for folder in (self.upload_dir, self.sliced_dir)
+            ):
+                path = path.with_name(
+                    f"{path.stem[:40]}-{uuid.uuid4().hex[:12]}{path.suffix}"
+                )
             with tempfile.NamedTemporaryFile(dir=self.upload_dir, delete=False) as temp:
                 staging = Path(temp.name)
                 try:
@@ -524,13 +850,25 @@ class PrinterManager:
             os.link(staging, path)
             return path.name
 
-    def upload(self, name: str, file: BinaryIO, copies: int, user: str, *, start_now: bool = False) -> QueueItem:
+    def upload(
+        self,
+        name: str,
+        file: BinaryIO,
+        copies: int,
+        user: str,
+        *,
+        start_now: bool = False,
+    ) -> QueueItem:
         if not 1 <= copies <= MAX_COPIES:
             raise OperatorError("Repeat count must be between 1 and 999.", 400)
-        with self._stage_upload(name, file) as (staging, path, preview), self._condition:
+        with (
+            self._stage_upload(name, file) as (staging, path, preview),
+            self._condition,
+        ):
             bed_clear_pending = start_now and bool(self.clear_prompt)
             if start_now and not bed_clear_pending:
                 self._idle()
+                self._require_sd_card()
             # Publish the complete file without replacing any existing upload.
             os.link(staging, path)
             job = self._add_job(path, copies, user, preview)
@@ -558,38 +896,57 @@ class PrinterManager:
     def update_job_qty(self, job_id: str, delta: int) -> None:
         with self._condition:
             job = self._queued(job_id)
-            job.repeat_count = min(MAX_COPIES, max(job.completed_copies + 1, job.repeat_count + delta))
+            job.repeat_count = min(
+                MAX_COPIES, max(job.completed_copies + 1, job.repeat_count + delta)
+            )
 
     def move_job(self, job_id: str, direction: int | None) -> None:
         with self._condition:
             job = self._queued(job_id)
             index = self.queue.index(job)
             first = 1 if self.active is not None else 0
-            target = first if direction is None else min(len(self.queue) - 1, max(first, index + direction))
+            target = (
+                first
+                if direction is None
+                else min(len(self.queue) - 1, max(first, index + direction))
+            )
             self.queue.insert(target, self.queue.pop(index))
 
     def reorder_queue(self, order: list[str]) -> None:
         with self._condition:
             available = {job.id: job for job in self.queue if job is not self.active}
-            requested = [available.pop(job_id) for job_id in dict.fromkeys(order) if job_id in available]
-            self.queue[:] = ([self.active] if self.active else []) + requested + list(available.values())
+            requested = [
+                available.pop(job_id)
+                for job_id in dict.fromkeys(order)
+                if job_id in available
+            ]
+            self.queue[:] = (
+                ([self.active] if self.active else [])
+                + requested
+                + list(available.values())
+            )
 
     def requeue_history(self, job_id: str, user: str) -> QueueItem:
         with self._files:
             with self._condition:
-                job = next((entry for entry in self.history if entry.id == job_id), None)
+                job = next(
+                    (entry for entry in self.history if entry.id == job_id), None
+                )
             if job is None:
                 raise OperatorError("History entry not found.", 404)
             path = Path(job.filepath)
             if not path.is_file() or path.is_symlink():
                 raise OperatorError("The original G-code file is missing.", 404)
             if self._file_version(path) != job.file_version:
-                raise OperatorError("The original G-code file changed. Queue the current file from the library.")
+                raise OperatorError(
+                    "The original G-code file changed. Queue the current file from the library."
+                )
             return self._add_job(path, 1, user, self.get_preview(path))
 
     def start_job(self, job_id: str) -> None:
         with self._condition:
             self._idle()
+            self._require_sd_card()
             self.move_job(job_id, None)
             self.start_queue()
 
@@ -599,6 +956,7 @@ class PrinterManager:
             preview = self.get_preview(path)
             with self._condition:
                 self._idle()
+                self._require_sd_card()
                 job = self._add_job(path, copies, user, preview)
                 self.start_job(job.id)
                 return job
@@ -606,22 +964,39 @@ class PrinterManager:
     def start_queue(self) -> None:
         with self._condition:
             if self._thread is not None and self.state in {
-                "starting", "printing", "paused", "finishing", "cooldown", "ejecting", "awaiting_clear",
+                "starting",
+                "uploading",
+                "printing",
+                "paused",
+                "finishing",
+                "cooldown",
+                "ejecting",
+                "awaiting_clear",
             }:
                 return
             printer = self._idle()
             if not self.queue:
                 raise OperatorError("Queue is empty.", 400)
+            self._require_sd_card()
             self._stop.clear()
             self.state = "starting"
-            self._thread = threading.Thread(target=self._run_queue, args=(printer,), daemon=True)
+            self._thread = threading.Thread(
+                target=self._run_queue, args=(printer,), daemon=True
+            )
             self._thread.start()
+
+    def _require_sd_card(self) -> None:
+        if self.use_sd and self.sd_card != "ready":
+            raise OperatorError(
+                "Insert a readable SD card in the printer before starting."
+            )
 
     def pause(self) -> None:
         with self._condition:
             if self.state != "printing":
-                raise OperatorError("The printer is not streaming a job.")
+                raise OperatorError("The printer is not printing a job.")
             self.state = "paused"
+            self._condition.notify_all()
 
     def resume(self) -> None:
         with self._condition:
@@ -651,7 +1026,10 @@ class PrinterManager:
             if self.state != "awaiting_clear" or not self.clear_prompt:
                 raise OperatorError("No bed-clear confirmation is pending.")
             if clear_id is not None and clear_id != self._bed_clear_id:
-                raise OperatorError("The bed-clear request changed. Inspect the bed and confirm the current prompt.")
+                raise OperatorError(
+                    "The bed-clear request changed. Inspect the bed and confirm the current prompt."
+                )
+            self._clear_sd_recovery()
             self.clear_prompt = ""
             self._bed_clear_id = None
             self.state = "starting" if self._thread is not None else "idle"
@@ -666,17 +1044,23 @@ class PrinterManager:
 
     def clear_history(self, completed_only: bool = False) -> None:
         with self._condition:
-            remaining = [entry for entry in self.history if completed_only and entry.status != "done"]
+            remaining = [
+                entry
+                for entry in self.history
+                if completed_only and entry.status != "done"
+            ]
             self.history.clear()
             self.history.extend(remaining)
 
     def _check_stopped(self) -> None:
-        if self._stop.is_set():
+        if self._stop.is_set() or self.state == "disconnecting":
             raise InterruptedError("Printer stopped.")
         if self.state == "cancelling":
             raise PrintCancelled()
 
-    def _service_print(self, printer: MarlinPrinter) -> None:
+    def _service_print(
+        self, printer: MarlinPrinter, *, wait_while_paused: bool = True
+    ) -> None:
         while True:
             with self._condition:
                 self._check_stopped()
@@ -687,7 +1071,9 @@ class PrinterManager:
                 self._check_stopped()
                 try:
                     lines = printer.send_command(command, on_temp=self._record_temp)
-                    if command_word(command) == "M290" and (match := re.search(r"Z\s*([+-]?\d+(?:\.\d+)?)", command)):
+                    if command_word(command) == "M290" and (
+                        match := re.search(r"Z\s*([+-]?\d+(?:\.\d+)?)", command)
+                    ):
                         with self._condition:
                             self.z_offset = round(self.z_offset + float(match[1]), 3)
                     self._log(f"{command} → {' | '.join(lines)}")
@@ -695,9 +1081,14 @@ class PrinterManager:
                     self._log(f"{command}: {exc}", "WARNING")
             if time.monotonic() - self._last_poll >= 3:
                 self._record_temp(printer.get_temperatures())
+                if printer.sd_print_active:
+                    try:
+                        self._record_position_reply(printer.send_command("M114"))
+                    except MarlinCommandError as exc:
+                        logger.debug("M114 read unavailable: %s", exc)
                 self._last_poll = time.monotonic()
             with self._condition:
-                if not paused or self.state != "paused":
+                if not wait_while_paused or not paused or self.state != "paused":
                     self._check_stopped()
                     return
                 self._condition.wait(timeout=0.25)
@@ -707,14 +1098,23 @@ class PrinterManager:
             with prevent_windows_sleep(), self._io:
                 while True:
                     with self._condition:
-                        self._condition.wait_for(lambda: not self.clear_prompt or self._stop.is_set())
+                        self._condition.wait_for(
+                            lambda: (
+                                not self.clear_prompt
+                                or self._stop.is_set()
+                                or self._closing.is_set()
+                            )
+                        )
                         self._check_stopped()
-                        if not self.queue:
+                        if not self.queue or self._closing.is_set():
                             break
                         job = self.active = self.queue[0]
-                        job.status = self.state = "printing"
+                        job.status = self.state = (
+                            "uploading" if self.use_sd else "printing"
+                        )
                         self.job_started_at = time.monotonic()
                         self.sent_cmds = self.current_layer = 0
+                        self.sd_progress = None
                         options, sweep = replace(self.options), self.sweep
                     self._print_copy(printer, job, options, sweep)
                     with self._condition:
@@ -724,30 +1124,66 @@ class PrinterManager:
                         if job.completed_copies >= job.repeat_count:
                             self.queue.remove(job)
                             job.status = "done"
-                            job.completed_at = datetime.now().isoformat(timespec="seconds")
+                            job.completed_at = datetime.now().isoformat(
+                                timespec="seconds"
+                            )
                             self.history.appendleft(job)
                         else:
                             job.status = "queued"
                         self.active = None
                         if not options.auto_push:
-                            self._require_bed_clear(f"Remove {job.filename}, then confirm the bed is clear.")
+                            self._require_bed_clear(
+                                f"Remove {job.filename}, then confirm the bed is clear."
+                            )
+                        elif self.use_sd:
+                            self._clear_sd_recovery()
                         pause_after = self.options.pause_after_job
                         self.options.pause_after_job = False
                         if pause_after or not self.queue:
                             break
-                        self.state = "awaiting_clear" if self.clear_prompt else "starting"
-        except Exception as exc:
+                        self.state = (
+                            "awaiting_clear" if self.clear_prompt else "starting"
+                        )
+        except Exception as exc:  # noqa: BLE001
             cancelled = isinstance(exc, PrintCancelled)
             with self._condition:
+                sd_unverified = printer.sd_print_active and not self._stop.is_set()
+                before_sd_start = self.state == "uploading"
+                detaching = self.state == "disconnecting"
                 if self.active is not None:
-                    self._require_bed_clear("Inspect the bed after the interrupted print. Confirm it is clear.")
-                    self.active.status = "cancelled" if cancelled or self._stop.is_set() else "failed"
-                    self.active.elapsed_seconds += time.monotonic() - self.job_started_at
-                    self.active.completed_at = datetime.now().isoformat(timespec="seconds")
+                    if not before_sd_start:
+                        self._require_bed_clear(
+                            "Inspect the bed after the interrupted print. Confirm it is clear."
+                        )
+                    self.active.status = (
+                        "unverified"
+                        if sd_unverified
+                        else "cancelled"
+                        if cancelled or self._stop.is_set()
+                        else "failed"
+                    )
+                    self.active.elapsed_seconds += (
+                        time.monotonic() - self.job_started_at
+                    )
+                    self.active.completed_at = datetime.now().isoformat(
+                        timespec="seconds"
+                    )
                     self.queue.remove(self.active)
                     self.history.appendleft(self.active)
                     self.active = None
-            if cancelled and not self._stop.is_set():
+            if detaching:
+                pass
+            elif sd_unverified or (
+                before_sd_start
+                and isinstance(exc, (OSError, MarlinError))
+                and not isinstance(exc, MarlinCommandError)
+            ):
+                self._lose_connection(printer, exc)
+            elif before_sd_start:
+                with self._condition:
+                    self.last_error = str(exc)
+                self._log(str(exc), "ERROR")
+            elif cancelled and not self._stop.is_set():
                 try:
                     with self._io:
                         printer.send_command("M400")
@@ -756,22 +1192,41 @@ class PrinterManager:
                 except (OSError, MarlinError) as cleanup_error:
                     self._fail(printer, cleanup_error)
                 else:
-                    self._log("Print cancelled. Confirm the bed is clear before starting the queue.")
+                    self._log(
+                        "Print cancelled. Confirm the bed is clear before starting the queue."
+                    )
             elif not self._stop.is_set():
                 self._fail(printer, exc)
         finally:
             with self._condition:
                 self._thread = None
                 self._pending.clear()
-                if self.state not in {"stopping", "stopped", "error"}:
+                if self.state != "sd_external":
+                    self.sd_progress = None
+                if self._printer is printer and self.state not in {
+                    "stopping",
+                    "stopped",
+                    "error",
+                    "disconnecting",
+                }:
                     self.state = "awaiting_clear" if self.clear_prompt else "idle"
 
-    def _print_copy(self, printer: MarlinPrinter, job: QueueItem, options: QueueOptions, sweep: SweepConfig) -> None:
-        self._log(f"Printing {job.filename} ({job.completed_copies + 1}/{job.repeat_count})")
+    def _print_copy(
+        self,
+        printer: MarlinPrinter,
+        job: QueueItem,
+        options: QueueOptions,
+        sweep: SweepConfig,
+    ) -> None:
+        self._log(
+            f"Printing {job.filename} ({job.completed_copies + 1}/{job.repeat_count})"
+        )
         path = Path(job.filepath)
         with self._files:
             if path.is_symlink() or self._file_version(path) != job.file_version:
-                raise OperatorError("Queued G-code changed. Queue the current file from the library.")
+                raise OperatorError(
+                    "Queued G-code changed. Queue the current file from the library."
+                )
             preview = self.get_preview(path)
         ends = sorted(layer["cmd_end"] for layer in preview["layers"])
         with self._condition:
@@ -782,42 +1237,173 @@ class PrinterManager:
         def progress(sent: int) -> None:
             with self._condition:
                 self.sent_cmds = sent
-                while self.current_layer < len(ends) and sent >= ends[self.current_layer]:
+                while (
+                    self.current_layer < len(ends) and sent >= ends[self.current_layer]
+                ):
                     self.current_layer += 1
 
-        print_file(
-            printer, path, recalibrate_g29=recalibrate_g29,
-            before_send=lambda: self._service_print(printer), on_sent=progress,
-            on_temp=self._record_temp, on_pos=self._record_pos,
-        )
+        if self.use_sd:
+            self._print_sd_copy(printer, path, recalibrate_g29, ends)
+        else:
+            print_file(
+                printer,
+                path,
+                recalibrate_g29=recalibrate_g29,
+                before_send=lambda: self._service_print(printer),
+                on_sent=progress,
+                on_temp=self._record_temp,
+                on_pos=self._record_pos,
+            )
         while True:
             self._service_print(printer)
             with self._condition:
                 self._check_stopped()
                 if not self._pending and self.state != "paused":
                     self._skip_cooldown.clear()
-                    self.state = "cooldown" if options.auto_push or options.cooldown_before_manual_clear else "finishing"
+                    self.state = (
+                        "cooldown"
+                        if options.auto_push or options.cooldown_before_manual_clear
+                        else "finishing"
+                    )
                     break
+
         def wait(seconds: float) -> None:
             self._skip_cooldown.wait(seconds)
             self._check_stopped()
 
         if options.auto_push:
+
             def ejecting() -> None:
                 with self._condition:
                     self._check_stopped()
                     self.state = "ejecting"
 
             cooldown_and_eject(
-                printer, sweep, wait=wait, on_temp=self._record_temp,
-                before_eject=ejecting, skip=self._skip_cooldown.is_set,
+                printer,
+                sweep,
+                wait=wait,
+                on_temp=self._record_temp,
+                before_eject=ejecting,
+                skip=self._skip_cooldown.is_set,
             )
         else:
             if options.cooldown_before_manual_clear:
                 shutdown_heaters(printer)
-                wait_for_cooling(printer, sweep, wait=wait, on_temp=self._record_temp, skip=self._skip_cooldown.is_set)
+                wait_for_cooling(
+                    printer,
+                    sweep,
+                    wait=wait,
+                    on_temp=self._record_temp,
+                    skip=self._skip_cooldown.is_set,
+                )
                 self._check_stopped()
             park_after_print(printer, sweep, auto_push=False)
+
+    def _print_sd_copy(
+        self,
+        printer: MarlinPrinter,
+        path: Path,
+        recalibrate_g29: bool,
+        layer_ends: list[int],
+    ) -> None:
+        if sd_status(printer) is not None:
+            raise MarlinCommandError("The printer already has an SD print open.")
+        ready = card_ready(printer)
+        with self._condition:
+            self.sd_card = "ready" if ready else "missing"
+        if not ready:
+            raise MarlinCommandError(
+                "Insert a readable SD card in the printer before starting."
+            )
+
+        offsets: list[tuple[int, int]] = []
+
+        def uploaded(count: int, length: int, lines: int) -> None:
+            with self._condition:
+                self.sent_cmds = count
+            while len(offsets) < len(layer_ends) and count >= layer_ends[len(offsets)]:
+                offsets.append((length, lines))
+
+        staged = stage_print_file(
+            printer,
+            path,
+            recalibrate_g29=recalibrate_g29,
+            on_written=uploaded,
+        )
+        layer_positions = [
+            length + lines * staged.line_ending_bytes for length, lines in offsets
+        ]
+        with self._condition:
+            self._check_stopped()
+            if self._closing.is_set():
+                raise InterruptedError("Studio is shutting down.")
+            self._remember_sd_print(printer, staged.filename, path.name)
+            # A lost acknowledgement can mean Marlin received M24 and started the print.
+            printer.sd_print_active = True
+            self.sd_progress = SDPrint(size=staged.size)
+            self.job_started_at = time.monotonic()
+            self.sent_cmds = 0
+        printer.send_command("M24")
+        with self._condition:
+            self._check_stopped()
+            self.state = "printing"
+            if self.active is not None:
+                self.active.status = "printing"
+        self._log(f"Printing {path.name} from the printer’s SD card.")
+        firmware_paused = False
+        try:
+            while True:
+                with self._condition:
+                    self._check_stopped()
+                    want_pause = self.state == "paused"
+                if want_pause != firmware_paused:
+                    printer.send_command("M25" if want_pause else "M24")
+                    firmware_paused = want_pause
+                status = sd_status(printer)
+                if status is None:
+                    printer.send_command("M400")
+                    if not printer.sd_completed:
+                        raise MarlinCommandError(
+                            "The SD print ended without reporting completion. Inspect the printer."
+                        )
+                    break
+                if not status.paused and status.size != staged.size:
+                    raise MarlinCommandError(
+                        "The printer reported a different SD print. Inspect the printer."
+                    )
+                with self._condition:
+                    if (
+                        status.paused
+                        and not firmware_paused
+                        and self.state == "printing"
+                    ):
+                        self.state = "paused"
+                        firmware_paused = True
+                    if not status.paused:
+                        self.sd_progress = status
+                        self.current_layer = bisect_right(
+                            layer_positions, status.position
+                        )
+                self._service_print(printer, wait_while_paused=False)
+                with self._condition:
+                    self._check_stopped()
+                    self._condition.wait(timeout=2)
+        except PrintCancelled:
+            printer.send_command("M524")
+            if sd_status(printer) is not None:
+                raise MarlinCommandError(
+                    "The printer did not confirm the SD print was cancelled."
+                )
+            printer.sd_print_active = False
+            delete_staged_file(printer, staged.filename)
+            raise
+        with self._condition:
+            self._check_stopped()
+            printer.sd_print_active = False
+            self.sd_progress = SDPrint(position=staged.size, size=staged.size)
+            self.current_layer = len(layer_positions)
+            self.state = "finishing"
+        delete_staged_file(printer, staged.filename)
 
     def send_manual_gcode(self, command: str) -> list[str]:
         clean = strip_gcode_line(command)
@@ -827,7 +1413,9 @@ class PrinterManager:
         with self._condition:
             if self.state in {"printing", "paused"}:
                 if word not in LIVE_COMMANDS:
-                    raise OperatorError("Only live tuning and status commands are available during a print.")
+                    raise OperatorError(
+                        "Only live tuning and status commands are available during a print."
+                    )
                 if len(self._pending) >= 32:
                     raise OperatorError("Printer control queue is full.", 429)
                 self._pending.append(clean)
@@ -838,12 +1426,7 @@ class PrinterManager:
             if word == "G28":
                 lines += printer.send_command("M114")
             if word in {"G28", "M114"}:
-                for line in lines:
-                    values = re.findall(r"\b([XYZ]):\s*([+-]?\d+(?:\.\d+)?)", line.split(" Count", 1)[0])
-                    if len(values) == 3:
-                        with self._condition:
-                            self.pos = {axis.lower(): float(value) for axis, value in values}
-                        break
+                self._record_position_reply(lines)
             if word == "M851":
                 self._update_z_offset(lines)
             if command_word(clean) == "M420" and (mesh := parse_bed_mesh(lines)):
@@ -852,9 +1435,9 @@ class PrinterManager:
             self._log(f"{clean} → {' | '.join(lines)}")
             return lines
 
-    def apply_live_tune(self, values: dict) -> list[str]:
+    def apply_live_tune(self, values: Mapping[str, float | int]) -> list[str]:
         commands = []
-        for field, value in values.items():
+        for tune_field, value in values.items():
             template = {
                 "speed_pct": "M220 S{}",
                 "flow_pct": "M221 S{}",
@@ -863,9 +1446,11 @@ class PrinterManager:
                 "bed_target": "M140 S{}",
                 "babystep_z": "M290 Z{}",
                 "linear_advance_k": "M900 K{}",
-            }[field]
-            sent = template.format(round(value * 255 / 100) if field == "fan_pct" else value)
-            if field == "babystep_z":
+            }[tune_field]
+            sent = template.format(
+                round(value * 255 / 100) if tune_field == "fan_pct" else value
+            )
+            if tune_field == "babystep_z":
                 with self._condition:
                     printing = self.state in {"printing", "paused"}
                 if not printing:
@@ -881,19 +1466,25 @@ class PrinterManager:
             self.send_manual_gcode(sent)
             commands.append(sent)
             with self._condition:
-                if field in self.tune:
-                    self.tune[field] = value
+                if tune_field in self.tune:
+                    self.tune[tune_field] = value
         return commands
 
     def jog(self, axis: str, delta: float, feed: int) -> list[str]:
         axis = axis.upper()
         limit = 100 if axis == "E" else 25
-        if axis not in {"X", "Y", "Z", "E"} or not -limit <= delta <= limit or not 1 <= feed <= 3000:
+        if (
+            axis not in {"X", "Y", "Z", "E"}
+            or not -limit <= delta <= limit
+            or not 1 <= feed <= 3000
+        ):
             raise OperatorError("Invalid jog axis, distance, or feed rate.", 400)
         with self._manual() as printer:
             if axis == "E":
                 if printer.get_temperatures().hotend < 170:
-                    raise ValueError("Heat the hotend to at least 170°C before extruding.")
+                    raise ValueError(
+                        "Heat the hotend to at least 170°C before extruding."
+                    )
                 send(printer, "G21", "M83")
             else:
                 send(printer, "G21", "G91")
@@ -903,10 +1494,13 @@ class PrinterManager:
                 send(printer, "G90", "M82", "M400")
             if axis != "E":
                 with self._condition:
-                    self.pos = {**self.pos, axis.lower(): self.pos[axis.lower()] + delta}
+                    self.pos = {
+                        **self.pos,
+                        axis.lower(): self.pos[axis.lower()] + delta,
+                    }
             return lines
 
-    def refresh_mesh(self) -> dict | None:
+    def refresh_mesh(self) -> BedMesh | None:
         with self._manual() as printer:
             mesh = parse_bed_mesh(printer.send_command("M420 V"))
             with self._condition:
@@ -915,11 +1509,21 @@ class PrinterManager:
 
     def start_autolevel(self) -> None:
         def action(printer: MarlinPrinter) -> None:
-            send(printer, "G21", "M140 S60", "M104 S120", "M190 S60", "G28", "G29", "M500")
+            send(
+                printer,
+                "G21",
+                "M140 S60",
+                "M104 S120",
+                "M190 S60",
+                "G28",
+                "G29",
+                "M500",
+            )
             shutdown_heaters(printer)
             mesh = parse_bed_mesh(printer.send_command("M420 V"))
             with self._condition:
                 self.bed_mesh = mesh
+
         self._action(action)
 
     def _update_z_offset(self, lines: list[str]) -> None:
@@ -929,7 +1533,16 @@ class PrinterManager:
 
     @staticmethod
     def _paper_position(printer: MarlinPrinter) -> None:
-        send(printer, "G28", "M420 S1", "G90", "G1 Z10 F600", "G1 X110 Y110 F3000", "G1 Z0 F200", "M400")
+        send(
+            printer,
+            "G28",
+            "M420 S1",
+            "G90",
+            "G1 Z10 F600",
+            "G1 X110 Y110 F3000",
+            "G1 Z0 F200",
+            "M400",
+        )
 
     def start_paper_test(self) -> None:
         def action(printer: MarlinPrinter) -> None:
@@ -939,6 +1552,7 @@ class PrinterManager:
             with self._condition:
                 self._check_stopped()
                 self.paper_test_active = True
+
         self._action(action)
 
     def step_paper_test(self, delta: float) -> None:
@@ -951,6 +1565,7 @@ class PrinterManager:
             self._paper_position(printer)
             with self._condition:
                 self.z_offset = offset
+
         self._action(action, paper=True)
 
     def finish_paper_test(self) -> None:
@@ -960,6 +1575,7 @@ class PrinterManager:
             send(printer, "M500")
             with self._condition:
                 self.paper_test_active = False
+
         self._action(action, paper=True)
 
     def run_filament_macro(self, operation: str) -> None:
@@ -973,6 +1589,7 @@ class PrinterManager:
             else:
                 send(printer, "G1 E5 F200", "G1 E-60 F600")
             send(printer, "M400", "M82", "M104 S0")
+
         self._action(action)
 
     def run_pid(self, heater: str) -> None:
@@ -981,9 +1598,12 @@ class PrinterManager:
         target = "E0 S205" if heater == "hotend" else "E-1 S60"
 
         def action(printer: MarlinPrinter) -> None:
-            lines = printer.send_command(f"M303 {target} C8 U1", on_temp=self._record_temp)
+            lines = printer.send_command(
+                f"M303 {target} C8 U1", on_temp=self._record_temp
+            )
             shutdown_heaters(printer)
             self._log(f"PID autotune: {' | '.join(lines)}")
+
         self._action(action)
 
     def run_dry_sweep(self) -> None:
@@ -991,12 +1611,12 @@ class PrinterManager:
             sweep = self.sweep
         self._action(lambda printer: execute_dry_sweep(printer, sweep))
 
-    def update_options(self, changes: dict) -> dict:
+    def update_options(self, changes: Mapping[str, bool]) -> dict[str, bool]:
         with self._condition:
             self.options = replace(self.options, **changes)
             return asdict(self.options)
 
-    def update_sweep(self, changes: dict) -> dict:
+    def update_sweep(self, changes: Mapping[str, float]) -> dict[str, float]:
         with self._condition:
             self.sweep = replace(self.sweep, **changes)
             return asdict(self.sweep)
@@ -1009,51 +1629,101 @@ class PrinterManager:
         with self._condition:
             self._users.pop(client, None)
 
-    def position_update(self, previous: dict) -> dict | None:
+    def position_update(self, previous: dict[str, float]) -> dict[str, object] | None:
         with self._condition:
             if self.pos == previous:
                 return None
             self._snapshot_sequence += 1
             return {
-                "type": "position", "studio_id": self._studio_id,
-                "sequence": self._snapshot_sequence, "pos": self.pos.copy(),
+                "type": "position",
+                "studio_id": self._studio_id,
+                "sequence": self._snapshot_sequence,
+                "pos": self.pos.copy(),
             }
 
-    def snapshot(self) -> dict:
+    def snapshot(self) -> dict[str, object]:
         with self._condition:
             self._snapshot_sequence += 1
             job = self.active
             total = job.total_commands if job else 0
             elapsed = time.monotonic() - self.job_started_at if job else 0
             pct = min(100, 100 * self.sent_cmds / total) if total else 0
+            sd = self.sd_progress
+            if sd is not None and sd.size:
+                # Marlin reports its read position, which can run ahead of queued moves.
+                pct = (
+                    min(99.9, 100 * sd.position / sd.size)
+                    if self.state in {"printing", "sd_external"}
+                    else (100 * sd.position / sd.size)
+                )
             return {
-                "studio_id": self._studio_id, "sequence": self._snapshot_sequence,
-                "simulated": self.simulated, "state": self.state, "port": self._printer.port if self._printer else None,
-                "firmware": self.firmware, "last_error": self.last_error,
-                "clear_prompt": self.clear_prompt, "clear_id": self._bed_clear_id,
+                "studio_id": self._studio_id,
+                "sequence": self._snapshot_sequence,
+                "simulated": self.simulated,
+                "state": self.state,
+                "port": self._printer.port if self._printer else None,
+                "firmware": self.firmware,
+                "last_error": self.last_error,
+                "print_mode": "sd" if self.use_sd else "usb",
+                "sd_card": self.sd_card,
+                "reconnecting": self._reconnect_sd
+                and self.state in {"connecting", "disconnected"},
+                "sd_external": asdict(sd)
+                if self.state == "sd_external" and sd is not None
+                else None,
+                "can_detach": bool(
+                    self._printer
+                    and self._printer.sd_print_active
+                    and self.state
+                    in {
+                        "printing",
+                        "paused",
+                        "sd_external",
+                    }
+                ),
+                "clear_prompt": self.clear_prompt,
+                "clear_id": self._bed_clear_id,
                 "paper_test_active": self.paper_test_active,
                 "can_cancel_operation": self.state == "calibrating"
-                or (self.state == "idle" and self.paper_test_active and self._thread is None),
-                "z_offset": self.z_offset, "pos": self.pos.copy(), "bed_mesh": self.bed_mesh,
-                "tune": self.tune.copy(), "options": asdict(self.options), "sweep": asdict(self.sweep),
-                "temps": self.temps.copy(), "temp_history": list(self.temp_history),
+                or (
+                    self.state == "idle"
+                    and self.paper_test_active
+                    and self._thread is None
+                ),
+                "z_offset": self.z_offset,
+                "pos": self.pos.copy(),
+                "bed_mesh": self.bed_mesh,
+                "tune": self.tune.copy(),
+                "options": asdict(self.options),
+                "sweep": asdict(self.sweep),
+                "temps": self.temps.copy(),
+                "temp_history": list(self.temp_history),
                 "temp_age_s": round(time.monotonic() - self._temp_sample_time, 1)
-                if self._temp_sample_time is not None else None,
-                "logs": list(self.logs), "connected_users": sorted(set(self._users.values())),
+                if self._temp_sample_time is not None
+                else None,
+                "logs": list(self.logs),
+                "connected_users": sorted(set(self._users.values())),
                 "connected_count": len(self._users),
                 "active_job": job.public_data() if job else None,
                 "can_cancel": job is not None and self.state in {"printing", "paused"},
                 "worker_running": self._thread is not None,
                 "active_copy": job.completed_copies + 1 if job else 0,
-                "sent_cmds": self.sent_cmds if job else 0, "total_cmds": total,
-                "progress_pct": round(pct, 1), "current_layer": self.current_layer if job else 0,
-                "total_layers": job.total_layers if job else 0, "elapsed_s": round(elapsed, 1),
-                "eta_s": round(elapsed * (100 - pct) / pct) if pct > 1 and elapsed > 5 else None,
+                "sent_cmds": self.sent_cmds if job else 0,
+                "total_cmds": total,
+                "progress_pct": round(pct, 1),
+                "current_layer": self.current_layer if job else 0,
+                "total_layers": job.total_layers if job else 0,
+                "elapsed_s": round(elapsed, 1),
+                "eta_s": round(elapsed * (100 - pct) / pct)
+                if pct > 1 and elapsed > 5
+                else None,
                 "queue": [entry.public_data() for entry in self.queue],
                 "history": [entry.public_data() for entry in self.history],
                 "usb_stats": {
                     "in_flight": self._printer.in_flight_count if self._printer else 0,
                     "resends": self._printer.resend_count if self._printer else 0,
-                    "cmds_per_sec": round(self.sent_cmds / elapsed, 1) if elapsed else 0,
+                    "cmds_per_sec": round(self.sent_cmds / elapsed, 1)
+                    if elapsed
+                    else 0,
                 },
             }

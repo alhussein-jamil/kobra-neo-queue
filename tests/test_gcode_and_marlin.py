@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from kobra_queue.gcode import analyze_gcode, parse_gcode_preview, parse_queue_args, strip_gcode_line
+from kobra_queue.gcode import (
+    analyze_gcode,
+    parse_gcode_preview,
+    parse_queue_args,
+    strip_gcode_line,
+)
 from kobra_queue.marlin import _marlin_checksum, parse_bed_mesh, parse_temperatures
 from kobra_queue.server import filter_gcode_for_options
 
@@ -69,20 +74,10 @@ def test_marlin_checksum() -> None:
 def test_parse_gcode_preview_leading_dot_and_z_lift(tmp_path: Path) -> None:
     g = tmp_path / "sample.gcode"
     g.write_text(
-        "\n".join(
-            [
-                "G90",
-                "M83",
-                "G1 Z5 F5000",
-                "G1 X10 Y5 Z0.3 F1800",
-                "G1 X60 Y5 E20 F500",
-                "G1 X100 Y100 Z0.24 F3000",
-                "G1 X120 Y100 E.5 F1200",
-                "G1 X120 Y120 E.5 F1200",
-                "G1 Z0.44 F600",
-                "G1 X100 Y120 E.5 F1200",
-            ]
-        ),
+        "G90\nM83\nG1 Z5 F5000\nG1 X10 Y5 Z0.3 F1800\n"
+        "G1 X60 Y5 E20 F500\nG1 X100 Y100 Z0.24 F3000\n"
+        "G1 X120 Y100 E.5 F1200\nG1 X120 Y120 E.5 F1200\n"
+        "G1 Z0.44 F600\nG1 X100 Y120 E.5 F1200",
         encoding="utf-8",
     )
     prev = parse_gcode_preview(g)
@@ -119,5 +114,3 @@ def test_filter_gcode_for_options() -> None:
         "G1 X10 Y10",
     ]
     assert list(filter_gcode_for_options(iter(cmds), recalibrate_g29=True)) == cmds
-
-

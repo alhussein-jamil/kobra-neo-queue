@@ -202,15 +202,16 @@ function updateAvailability() {
   const paper = online && !manualPending && phase === 'idle' && snapshot?.paper_test_active;
   const live = online && !manualPending && (idle || ['printing', 'paused'].includes(phase));
   const port = snapshot?.port;
+  const canStart = snapshot?.print_mode !== 'sd' || snapshot?.sd_card === 'ready';
   const disconnect = ['idle', 'awaiting_clear', 'stopped', 'error'].includes(phase) && !snapshot?.worker_running && !paper;
   const setDisabled = (id, disabled) => { if ($(id)) $(id).disabled = Boolean(disabled || pendingControls.has($(id))); };
   $('headerConnTag').textContent = !online ? 'Host offline' : snapshot?.simulated ? 'Simulator' : 'Local host';
   $('headerConnectBtn').textContent = ({ disconnected: 'Connect', connecting: 'Connecting…', disconnecting: 'Disconnecting…' })[phase] || 'Disconnect';
   $('headerConnectBtn').title = port ? `Serial port: ${port}` : 'Connect to the configured serial port';
-  setDisabled('headerConnectBtn', !online || (!disconnect && phase !== 'disconnected'));
+  setDisabled('headerConnectBtn', !online || (!disconnect && !snapshot?.can_detach && phase !== 'disconnected'));
   setDisabled('emergencyStop', !online || (!port && phase !== 'connecting') || ['stopping', 'stopped', 'disconnecting'].includes(phase));
   setDisabled('recoverBtn', !online || !disconnect);
-  setDisabled('btnStartResume', !online || !(phase === 'paused' || (idle && state.queue.length)));
+  setDisabled('btnStartResume', !online || !(phase === 'paused' || (idle && canStart && state.queue.length)));
   setDisabled('btnPause', !online || phase !== 'printing');
   setDisabled('btnCancel', !online || !snapshot?.can_cancel);
   setDisabled('cancelOperationBtn', !online || !snapshot?.can_cancel_operation);
@@ -251,7 +252,8 @@ function setField(id, value) {
 function mapBackendStatus(phase) {
   return {
     disconnected: 'Disconnected', connecting: 'Connecting', disconnecting: 'Disconnecting',
-    idle: 'Idle', starting: 'Starting', printing: 'Printing', paused: 'Paused', cancelling: 'Cancelling',
+    idle: 'Idle', starting: 'Starting', uploading: 'Uploading to SD', printing: 'Printing',
+    sd_external: 'Printing', paused: 'Paused', cancelling: 'Cancelling',
     finishing: 'Finishing', cooldown: 'Cooling', ejecting: 'Ejecting',
     awaiting_clear: 'Waiting for Bed Clear', calibrating: 'Calibrating',
     cancelling_operation: 'Cancelling', working: 'Working',
@@ -282,7 +284,10 @@ function applyBackendSnapshot(snap) {
   const previous = snapshot;
   snapshot = snap;
   const p = state.printer;
-  p.status = mapBackendStatus(snap.state);
+  p.status = snap.sd_external && !snap.sd_external.size ? 'Paused at printer' : mapBackendStatus(snap.state);
+  if (snap.reconnecting) p.status = 'Reconnecting';
+  const sdLabel = { ready: 'SD ready', missing: 'Insert SD card', unsupported: 'SD unavailable' }[snap.sd_card];
+  $('hdrSdStatus').textContent = sdLabel && snap.port ? ` · ${sdLabel}` : '';
   p.hotendActual = snap.temps.hotend;
   p.hotendTarget = snap.temps.hotend_target;
   p.bedActual = snap.temps.bed;
@@ -343,7 +348,7 @@ function applyBackendSnapshot(snap) {
   $('headerPrinterName').title = snap.firmware || state.settings.printerName;
 
   if (previous?.active_job?.id !== snap.active_job?.id || previous?.active_copy !== snap.active_copy) p.toolpathPoints.length = 0;
-  if (snap.active_job && snap.sent_cmds !== previous?.sent_cmds) {
+  if (snap.print_mode !== 'sd' && snap.active_job && snap.sent_cmds !== previous?.sent_cmds) {
     p.toolpathPoints.push({ x: snap.pos.x, y: snap.pos.y });
     if (p.toolpathPoints.length > 180) p.toolpathPoints.shift();
   }
@@ -360,7 +365,7 @@ function applyBackendSnapshot(snap) {
     copies: item.repeat_count, completedCopies: item.completed_copies, status: item.status,
     active: item.id === job?.id, user: item.submitted_by,
   }));
-  const statuses = { done: 'Completed', failed: 'Failed', cancelled: 'Cancelled' };
+  const statuses = { done: 'Completed', failed: 'Failed', cancelled: 'Cancelled', unverified: 'Outcome unverified' };
   state.history = snap.history.map(item => ({
     id: item.id, name: item.filename, material: inferMaterial(item.filename),
     status: statuses[item.status] || item.status, durationSec: item.elapsed_seconds,
@@ -490,7 +495,8 @@ function setJogStep(step) {
 function renderQueue() {
   const container = document.getElementById('queueListContainer');
   const activeId = snapshot?.active_job?.id;
-  const ready = snapshot?.state === 'idle' && !snapshot?.paper_test_active && !snapshot?.worker_running;
+  const ready = snapshot?.state === 'idle' && !snapshot?.paper_test_active && !snapshot?.worker_running
+    && (snapshot?.print_mode !== 'sd' || snapshot?.sd_card === 'ready');
   const key = JSON.stringify([state.queue, state.queueSettings, ready, snapshot?.worker_running]);
   if (key === queueKey || state.dragJob) return;
   queueKey = key;
@@ -572,7 +578,8 @@ function renderFileLibrary() {
     f.name.toLowerCase().includes(q)
   );
 
-  const ready = snapshot?.state === 'idle' && !snapshot?.paper_test_active && !snapshot?.worker_running;
+  const ready = snapshot?.state === 'idle' && !snapshot?.paper_test_active && !snapshot?.worker_running
+    && (snapshot?.print_mode !== 'sd' || snapshot?.sd_card === 'ready');
   const key = JSON.stringify([filtered, state.fileViewMode, ready]);
   if (key === filesKey) return;
   filesKey = key;
@@ -645,7 +652,8 @@ function renderHistory() {
   const badgeMap = {
     Completed: 'bg-emerald-500/15 text-emerald-400',
     Failed: 'bg-red-500/15 text-red-400',
-    Cancelled: 'bg-amber-500/15 text-amber-400'
+    Cancelled: 'bg-amber-500/15 text-amber-400',
+    'Outcome unverified': 'bg-amber-500/15 text-amber-400',
   };
   const key = JSON.stringify(rows);
   if (key === historyKey) return;
@@ -1243,6 +1251,7 @@ function renderPosition() {
 function updateUI() {
   const p = state.printer;
   const job = state.activeJob;
+  const external = snapshot?.sd_external;
 
   if ($('hdrStatePill').textContent !== p.status) $('hdrStatePill').textContent = p.status;
   $('headerStatusDot').dataset.state = p.status === 'Halted' ? 'error' : snapshot?.port ? 'connected' : 'offline';
@@ -1257,7 +1266,7 @@ function updateUI() {
 
   if (job) {
     const pct = typeof job.progressPct === 'number'
-      ? Math.min(100, Math.round(job.progressPct))
+      ? Math.min(100, snapshot?.print_mode === 'sd' ? Math.floor(job.progressPct) : Math.round(job.progressPct))
       : Math.min(100, Math.round((job.elapsedSec / Math.max(1, job.totalTimeSec)) * 100));
     const usedFil = ((pct / 100) * job.totalFilamentG).toFixed(1);
     $('jobFileName').textContent = job.copies > 1 ? `${job.name} · ${job.copy}/${job.copies}` : job.name;
@@ -1265,28 +1274,32 @@ function updateUI() {
     $('jobMaterialBadge').hidden = !job.material || job.material === 'Unknown';
     $('jobFileName').title = job.name;
     document.getElementById('jobProgressPct').textContent = `${pct}%`;
-    document.getElementById('jobLayerFull').textContent = `${job.currentLayer} / ${job.totalLayers}`;
-    document.getElementById('jobFilament').textContent = `${usedFil} / ${job.totalFilamentG} g`;
+    document.getElementById('jobLayerFull').textContent = snapshot?.state === 'uploading'
+      ? '—' : `${job.currentLayer} / ${job.totalLayers}`;
+    document.getElementById('jobFilament').textContent = snapshot?.state === 'uploading'
+      ? '—' : `${usedFil} / ${job.totalFilamentG} g`;
     document.getElementById('jobElapsed').textContent = formatDuration(job.elapsedSec);
     document.getElementById('jobRemaining').textContent = job.remainingSec == null ? '—' : formatDuration(job.remainingSec);
     document.getElementById('jobLinearBar').style.width = `${pct}%`;
     $('jobProgress').setAttribute('aria-valuenow', pct);
   } else {
-    document.getElementById('jobFileName').textContent = 'No active print';
+    const pct = external?.size ? Math.floor(snapshot.progress_pct) : 0;
+    document.getElementById('jobFileName').textContent = external?.filename || (external ? 'SD print' : 'No active print');
     $('jobMaterialBadge').hidden = true;
     $('jobFileName').removeAttribute('title');
-    document.getElementById('jobProgressPct').textContent = '0%';
+    document.getElementById('jobProgressPct').textContent = external && !external.size ? '—' : `${pct}%`;
     document.getElementById('jobLayerFull').textContent = '—';
     document.getElementById('jobFilament').textContent = '—';
     document.getElementById('jobElapsed').textContent = '—';
     document.getElementById('jobRemaining').textContent = '—';
-    document.getElementById('jobLinearBar').style.width = '0%';
-    $('jobProgress').setAttribute('aria-valuenow', 0);
+    document.getElementById('jobLinearBar').style.width = `${pct}%`;
+    $('jobProgress').setAttribute('aria-valuenow', pct);
   }
 }
 async function togglePrinterConnection() {
   if (snapshot?.state !== 'disconnected') {
-    await action('/printer/disconnect', { success: 'Printer disconnected.', control: $('headerConnectBtn') });
+    const success = snapshot.can_detach ? 'Disconnected. The printer keeps control of the SD job.' : 'Printer disconnected.';
+    await action('/printer/disconnect', { success, control: $('headerConnectBtn') });
     return;
   }
   const query = new URLSearchParams();
@@ -1331,7 +1344,7 @@ function handleStartResume() {
 }
 
 function handlePause() {
-  return action('/printer/pause', { success: 'Streaming paused. Buffered moves may finish.', control: $('btnPause') });
+  return action('/printer/pause', { success: 'Pause requested. Buffered moves may finish.', control: $('btnPause') });
 }
 
 function confirmBedClear() {

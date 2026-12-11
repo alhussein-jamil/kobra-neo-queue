@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 import re
 from collections import deque
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import TypedDict
 
 _REPEAT_TOKEN_RE = re.compile(r"^[xX*](\d+)$")
 _PAREN_COMMENT_RE = re.compile(r"\([^()]*\)")
@@ -23,9 +24,45 @@ class GcodeAnalysis:
     ends_with_m84: bool
 
 
+class GcodePreviewLayer(TypedDict):
+    z: float
+    segments: list[float]
+    cmd_end: int
+
+
+class GcodePreviewBounds(TypedDict):
+    min_x: float
+    max_x: float
+    min_y: float
+    max_y: float
+    min_z: float
+    max_z: float
+
+
+class GcodePreview(TypedDict):
+    filename: str
+    total_commands: int
+    total_layers: int
+    estimated_filament_mm: float
+    bounds: GcodePreviewBounds
+    layers: list[GcodePreviewLayer]
+
+
+class _GcodePreviewLayerInternal(TypedDict):
+    z: float
+    segments: list[tuple[int, tuple[float, ...]]]
+    cmd_end: int
+
+
 def strip_gcode_line(raw_line: str) -> str:
     """Remove Marlin comments (`;...`) and surrounding whitespace."""
-    return _PAREN_COMMENT_RE.sub("", raw_line).partition(";")[0].strip().lstrip("\ufeff").strip()
+    return (
+        _PAREN_COMMENT_RE.sub("", raw_line)
+        .partition(";")[0]
+        .strip()
+        .lstrip("\ufeff")
+        .strip()
+    )
 
 
 def iter_gcode_commands(path: Path) -> Iterator[str]:
@@ -46,12 +83,14 @@ def analyze_gcode(path: Path) -> GcodeAnalysis:
     for cmd in iter_gcode_commands(path):
         total += 1
         word = validate_command(cmd)
-        if word == "G28" and not seen_motion and not cmd[len(word):].strip():
+        if word == "G28" and not seen_motion and not cmd[len(word) :].strip():
             homes_before_motion = True
         if word in {"G0", "G1", "G2", "G3", "G5"}:
             seen_motion = True
         tail.append(word)
-    return GcodeAnalysis(total, homes_before_motion, any(word in {"M84", "M18"} for word in tail))
+    return GcodeAnalysis(
+        total, homes_before_motion, any(word in {"M84", "M18"} for word in tail)
+    )
 
 
 def parse_queue_args(tokens: Sequence[str]) -> list[tuple[Path, int]]:
@@ -95,12 +134,18 @@ def parse_queue_args(tokens: Sequence[str]) -> list[tuple[Path, int]]:
 
 
 _COMMAND_RE = re.compile(r"^([GMT])\s*(\d+)(\.\d+)?", re.IGNORECASE | re.ASCII)
-_PARAM_RE = re.compile(r"([XYZE])\s*([+-]?(?:\d+\.?\d*|\.\d+))", re.IGNORECASE | re.ASCII)
+_PARAM_RE = re.compile(
+    r"([XYZE])\s*([+-]?(?:\d+\.?\d*|\.\d+))", re.IGNORECASE | re.ASCII
+)
 
 
 def validate_command(command: str) -> str:
     word = command_word(command)
-    if not word or word in {"M110", "M112", "M999"} or any(char in command for char in "\n\r*\0"):
+    if (
+        not word
+        or word in {"M110", "M112", "M999"}
+        or any(char in command for char in "\n\r*\0")
+    ):
         raise ValueError(f"Invalid or reserved G-code command: {command[:100]!r}")
     # Stock Marlin commonly keeps 96 bytes per command, including framing.
     if not command.isascii() or len(command) > 80:
@@ -145,16 +190,16 @@ class MotionState:
         return True
 
 
-def parse_gcode_preview(path: Path, max_total_segments: int = 45000) -> dict:
+def parse_gcode_preview(path: Path, max_total_segments: int = 45000) -> GcodePreview:
     """Summarize extruding moves and sample at most max_total_segments for display."""
     if max_total_segments < 1:
         raise ValueError("Preview segment limit must be positive.")
     motion = MotionState()
-    layers: dict[float, dict] = {}
+    layers: dict[float, _GcodePreviewLayerInternal] = {}
     total_commands = total_segments = 0
     stride = 1
     filament = 0.0
-    bounds = {
+    bounds: dict[str, float] = {
         f"{kind}_{axis}": value
         for kind, value in (("min", math.inf), ("max", -math.inf))
         for axis in "xyz"
@@ -182,16 +227,40 @@ def parse_gcode_preview(path: Path, max_total_segments: int = 45000) -> dict:
         if total_segments // stride > max_total_segments:
             stride *= 2
             for entry in layers.values():
-                entry["segments"] = [segment for segment in entry["segments"] if segment[0] % stride == 0]
+                entry["segments"] = [
+                    segment for segment in entry["segments"] if segment[0] % stride == 0
+                ]
         if total_segments % stride == 0:
-            layer["segments"].append((total_segments, tuple(round(v, 2) for v in (x, y, motion.x, motion.y))))
-    for layer in layers.values():
-        layer["segments"] = [value for _, segment in layer["segments"] for value in segment]
+            layer["segments"].append(
+                (total_segments, tuple(round(v, 2) for v in (x, y, motion.x, motion.y)))
+            )
+    output_layers: list[GcodePreviewLayer] = []
+    for z in sorted(layers):
+        layer = layers[z]
+        output_layers.append(
+            {
+                "z": layer["z"],
+                "segments": [
+                    value
+                    for _, segment in layer["segments"]
+                    if segment
+                    for value in segment
+                ],
+                "cmd_end": layer["cmd_end"],
+            }
+        )
     return {
         "filename": path.name,
         "total_commands": total_commands,
         "total_layers": len(layers),
         "estimated_filament_mm": round(filament, 1),
-        "bounds": {key: round(value, 2) if layers else 0.0 for key, value in bounds.items()},
-        "layers": [layers[z] for z in sorted(layers)],
+        "bounds": GcodePreviewBounds(
+            min_x=round(bounds["min_x"], 2) if layers else 0.0,
+            max_x=round(bounds["max_x"], 2) if layers else 0.0,
+            min_y=round(bounds["min_y"], 2) if layers else 0.0,
+            max_y=round(bounds["max_y"], 2) if layers else 0.0,
+            min_z=round(bounds["min_z"], 2) if layers else 0.0,
+            max_z=round(bounds["max_z"], 2) if layers else 0.0,
+        ),
+        "layers": output_layers,
     }

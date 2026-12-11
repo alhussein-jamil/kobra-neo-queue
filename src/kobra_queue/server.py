@@ -5,19 +5,31 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Form, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.responses import Response
 
-from .controller import MAX_COPIES, OperatorError, PrinterManager
+from .controller import MAX_COPIES, OperatorError, PrinterManager, QueueItem
 from .marlin import MarlinError
-from .runner import filter_gcode_for_options as filter_gcode_for_options
+from .runner import filter_gcode_for_options  # noqa: F401
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -82,7 +94,9 @@ def _local_origin(host: str, origin: str | None) -> bool:
     try:
         # Restrict browser entry points to loopback names and literal IPs.
         # This prevents arbitrary DNS names from rebinding to the printer.
-        if not re.fullmatch(r"(?:localhost|[\d.]+|\[[a-f\d:]+\])(?::\d+)?", host, re.IGNORECASE):
+        if not re.fullmatch(
+            r"(?:localhost|[\d.]+|\[[a-f\d:]+\])(?::\d+)?", host, re.IGNORECASE
+        ):
             return False
         authority = urlsplit(f"//{host.lower()}")
         if authority.hostname != "localhost":
@@ -90,7 +104,9 @@ def _local_origin(host: str, origin: str | None) -> bool:
         if origin is None:
             return True
         source = urlsplit(origin)
-        return source.scheme in {"http", "https"} and source.netloc.lower() == host.lower()
+        return (
+            source.scheme in {"http", "https"} and source.netloc.lower() == host.lower()
+        )
     except ValueError:
         return False
 
@@ -98,9 +114,9 @@ def _local_origin(host: str, origin: str | None) -> bool:
 def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        manager.start_monitor()
+        recovering_sd_print = manager.start_monitor()
         try:
-            if auto_connect:
+            if auto_connect and not recovering_sd_print:
                 try:
                     await asyncio.to_thread(manager.connect)
                 except OperatorError:
@@ -113,11 +129,22 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.middleware("http")
-    async def local_requests(request: Request, call_next):
-        if not _local_origin(request.headers.get("host", ""), request.headers.get("origin")):
-            return JSONResponse({"detail": "Open the studio through localhost or its IP address."}, 403)
-        if request.headers.get("sec-fetch-site") == "cross-site" and request.method not in {"GET", "HEAD"}:
-            return JSONResponse({"detail": "Cross-site printer controls are blocked."}, 403)
+    async def local_requests(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        if not _local_origin(
+            request.headers.get("host", ""), request.headers.get("origin")
+        ):
+            return JSONResponse(
+                {"detail": "Open the studio through localhost or its IP address."}, 403
+            )
+        if request.headers.get(
+            "sec-fetch-site"
+        ) == "cross-site" and request.method not in {"GET", "HEAD"}:
+            return JSONResponse(
+                {"detail": "Cross-site printer controls are blocked."}, 403
+            )
         return await call_next(request)
 
     @app.exception_handler(OperatorError)
@@ -154,7 +181,7 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
     def preview(filename: str):
         return manager.preview(filename)
 
-    def job_response(job):
+    def job_response(job: QueueItem) -> dict[str, object]:
         return {"job": job.public_data()}
 
     @app.get("/api/version")
@@ -163,7 +190,7 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
 
     @app.post("/api/files/local", status_code=201)
     def octoprint_upload(
-        file: UploadFile = File(...),
+        file: UploadFile = File(...),  # noqa: B008
         print_now: bool = Form(False, alias="print"),
         path: str = Form(""),
     ):
@@ -171,7 +198,9 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
             raise OperatorError("Upload to the root of the file library.", 400)
         name = file.filename or ""
         if print_now:
-            name = manager.upload(name, file.file, 1, "OrcaSlicer", start_now=True).filename
+            name = manager.upload(
+                name, file.file, 1, "OrcaSlicer", start_now=True
+            ).filename
         else:
             name = manager.save_upload(name, file.file)
         return {
@@ -182,12 +211,14 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
 
     @app.post("/api/upload")
     def upload(
-        file: UploadFile = File(...),
+        file: UploadFile = File(...),  # noqa: B008
         repeat_count: int = Form(1, ge=1, le=MAX_COPIES),
         submitted_by: str = Form("User", max_length=80),
         auto_start: bool = Form(False),
     ):
-        result = job_response(manager.upload(file.filename or "", file.file, repeat_count, submitted_by))
+        result = job_response(
+            manager.upload(file.filename or "", file.file, repeat_count, submitted_by)
+        )
         if auto_start or manager.snapshot()["options"]["auto_start"]:
             try:
                 manager.start_queue()
@@ -258,8 +289,11 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
 
     @app.post("/api/printer/tune")
     def tune(req: TuneRequest):
-        return {"sent": manager.apply_live_tune(req.model_dump(exclude_none=True)),
-                "tune": manager.snapshot()["tune"], "z_offset": manager.snapshot()["z_offset"]}
+        return {
+            "sent": manager.apply_live_tune(req.model_dump(exclude_none=True)),
+            "tune": manager.snapshot()["tune"],
+            "z_offset": manager.snapshot()["z_offset"],
+        }
 
     @app.post("/api/printer/jog")
     def jog(req: JogRequest):
@@ -296,20 +330,25 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
     def sweep(req: SweepRequest):
         return {"sweep": manager.update_sweep(req.model_dump(exclude_none=True))}
 
-    def register_action(path, action):
+    def register_action(path: str, action: Callable[[], object]) -> None:
         def run():
             action()
             return {"ok": True}
 
-        app.add_api_route(f"/api/{path}", run, methods=["POST"], name=path.replace("/", "_"))
+        app.add_api_route(
+            f"/api/{path}", run, methods=["POST"], name=path.replace("/", "_")
+        )
 
     for path, action in (
         ("queue/start", manager.start_queue),
-        ("printer/disconnect", manager.disconnect), ("printer/pause", manager.pause),
-        ("printer/resume", manager.resume), ("printer/estop", manager.emergency_stop),
+        ("printer/disconnect", manager.disconnect),
+        ("printer/pause", manager.pause),
+        ("printer/resume", manager.resume),
+        ("printer/estop", manager.emergency_stop),
         ("printer/cancel-operation", manager.cancel_operation),
         ("printer/skip-cooldown", manager.skip_cooldown),
-        ("printer/dry-sweep", manager.run_dry_sweep), ("printer/autolevel", manager.start_autolevel),
+        ("printer/dry-sweep", manager.run_dry_sweep),
+        ("printer/autolevel", manager.start_autolevel),
         ("calibrate/paper/start", manager.start_paper_test),
         ("calibrate/paper/finish", manager.finish_paper_test),
     ):
@@ -317,9 +356,13 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
 
     @app.websocket("/ws")
     async def websocket_state(
-        websocket: WebSocket, user: str = Query("Guest", max_length=80), motion: bool = False,
+        websocket: WebSocket,
+        user: str = Query("Guest", max_length=80),
+        motion: bool = False,
     ):
-        if not _local_origin(websocket.headers.get("host", ""), websocket.headers.get("origin")):
+        if not _local_origin(
+            websocket.headers.get("host", ""), websocket.headers.get("origin")
+        ):
             await websocket.close(code=1008)
             return
         await websocket.accept()
@@ -333,7 +376,7 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
                 now = clock.time()
                 if now >= next_snapshot:
                     snapshot = manager.snapshot()
-                    last_position = snapshot["pos"]
+                    last_position = cast(dict[str, float], snapshot["pos"])
                     next_snapshot = now + 0.6
                     await websocket.send_json(snapshot)
                 elif motion and (update := manager.position_update(last_position)):
@@ -343,7 +386,9 @@ def create_app(manager: PrinterManager, *, auto_connect: bool = False) -> FastAP
                     timeout = max(0, next_snapshot - clock.time())
                     if motion:
                         timeout = min(0.1, timeout)
-                    message = await asyncio.wait_for(websocket.receive(), timeout=timeout)
+                    message = await asyncio.wait_for(
+                        websocket.receive(), timeout=timeout
+                    )
                 except asyncio.TimeoutError:
                     continue
                 if message["type"] == "websocket.disconnect":

@@ -10,6 +10,7 @@ build/
 # Runtime logs, local prints, and task-specific slicing
 logs/
 queue/*.gcode
+queue/.sd-print
 done/*.gcode
 sliced_gripper/
 profiles/

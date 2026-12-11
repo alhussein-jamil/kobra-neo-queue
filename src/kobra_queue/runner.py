@@ -7,14 +7,15 @@ import math
 import shutil
 import time
 import uuid
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Sequence
 
 from .gcode import analyze_gcode, command_word, iter_gcode_commands
 from .marlin import MarlinCommandError, MarlinPrinter, Temperatures, find_ch340_port
 from .power import prevent_windows_sleep
+from .sd import SDFile, stage_print
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +30,11 @@ class SweepConfig:
 
     def __post_init__(self) -> None:
         for name, low, high in (
-            ("eject_temp", 0, 60), ("sweep_z", 0.1, 30),
-            ("sweep_x", 0, 220), ("sweep_y_back", 1, 220), ("poll_interval", 0.1, 60),
+            ("eject_temp", 0, 60),
+            ("sweep_z", 0.1, 30),
+            ("sweep_x", 0, 220),
+            ("sweep_y_back", 1, 220),
+            ("poll_interval", 0.1, 60),
         ):
             value = getattr(self, name)
             if not math.isfinite(value) or not low <= value <= high:
@@ -55,8 +59,14 @@ def check_printer(port: str | None = None, baud: int = 115200) -> None:
 
 def _execute_push_off_sweep(printer: MarlinPrinter, sweep: SweepConfig) -> None:
     send(
-        printer, "G21", "G90", f"G1 X{sweep.sweep_x:.2f} Y{sweep.sweep_y_back:.2f} F3000",
-        f"G1 Z{sweep.sweep_z:.2f} F600", "G1 Y0 F1200", "G1 Z30 F600", "M400",
+        printer,
+        "G21",
+        "G90",
+        f"G1 X{sweep.sweep_x:.2f} Y{sweep.sweep_y_back:.2f} F3000",
+        f"G1 Z{sweep.sweep_z:.2f} F600",
+        "G1 Y0 F1200",
+        "G1 Z30 F600",
+        "M400",
     )
 
 
@@ -66,7 +76,9 @@ def execute_dry_sweep(printer: MarlinPrinter, sweep: SweepConfig) -> None:
     _execute_push_off_sweep(printer, sweep)
 
 
-def dry_sweep(port: str | None = None, baud: int = 115200, sweep: SweepConfig = SweepConfig()) -> None:
+def dry_sweep(
+    port: str | None = None, baud: int = 115200, sweep: SweepConfig = SweepConfig()
+) -> None:
     with MarlinPrinter(port or find_ch340_port(), baud=baud) as printer:
         try:
             execute_dry_sweep(printer, sweep)
@@ -75,14 +87,24 @@ def dry_sweep(port: str | None = None, baud: int = 115200, sweep: SweepConfig = 
             raise
 
 
-def filter_gcode_for_options(commands: Iterable[str], recalibrate_g29: bool) -> Iterable[str]:
+def filter_gcode_for_options(
+    commands: Iterable[str], recalibrate_g29: bool
+) -> Iterable[str]:
     for command in commands:
-        yield "M420 S1" if command_word(command) == "G29" and not recalibrate_g29 else command
+        yield (
+            "M420 S1"
+            if command_word(command) == "G29" and not recalibrate_g29
+            else command
+        )
 
 
 def print_file(
-    printer: MarlinPrinter, path: Path, *, prepare_for_park: bool = True,
-    recalibrate_g29: bool = True, before_send: Callable[[], None] | None = None,
+    printer: MarlinPrinter,
+    path: Path,
+    *,
+    prepare_for_park: bool = True,
+    recalibrate_g29: bool = True,
+    before_send: Callable[[], None] | None = None,
     on_sent: Callable[[int], None] | None = None,
     on_temp: Callable[[Temperatures], None] | None = None,
     on_pos: Callable[[float, float, float], None] | None = None,
@@ -93,22 +115,64 @@ def print_file(
     if before_send:
         before_send()
     # Establish a baseline independent of the preceding file or a manual jog.
-    send(printer, "G21", "G90", "M82")
-    if not analysis.has_g28:
-        send(printer, "G28", "M400")
-    commands = filter_gcode_for_options(iter_gcode_commands(path), recalibrate_g29)
-    if prepare_for_park:
-        # Keep axes referenced until the shared parking/ejection workflow finishes.
-        commands = ("" if command_word(cmd) in {"M18", "M84"} else cmd for cmd in commands)
+    send(printer, *_print_setup(analysis.has_g28))
+    commands = _file_commands(path, recalibrate_g29, prepare_for_park)
     printer.stream_commands(
-        commands, on_sent=on_sent, on_temp=on_temp, on_pos=on_pos, before_send=before_send,
+        commands,
+        on_sent=on_sent,
+        on_temp=on_temp,
+        on_pos=on_pos,
+        before_send=before_send,
     )
     if before_send:
         before_send()
     printer.send_command("M400")
 
 
-def park_after_print(printer: MarlinPrinter, sweep: SweepConfig, *, auto_push: bool) -> None:
+def _print_setup(has_g28: bool) -> tuple[str, ...]:
+    return ("G21", "G90", "M82") if has_g28 else ("G21", "G90", "M82", "G28", "M400")
+
+
+def _file_commands(
+    path: Path, recalibrate_g29: bool, prepare_for_park: bool
+) -> Iterable[str]:
+    commands = filter_gcode_for_options(iter_gcode_commands(path), recalibrate_g29)
+    for command in commands:
+        # Keep axes referenced until the shared parking/ejection workflow finishes.
+        yield (
+            ""
+            if prepare_for_park and command_word(command) in {"M18", "M84"}
+            else command
+        )
+
+
+def stage_print_file(
+    printer: MarlinPrinter,
+    path: Path,
+    *,
+    prepare_for_park: bool = True,
+    recalibrate_g29: bool = True,
+    on_written: Callable[[int, int, int], None] | None = None,
+) -> SDFile:
+    analysis = analyze_gcode(path)
+    if not analysis.total_commands:
+        raise ValueError(f"No G-code commands in {path.name}.")
+    setup = _print_setup(analysis.has_g28)
+
+    def progress(index: int, length: int, lines: int) -> None:
+        if on_written is not None and index > len(setup):
+            on_written(index - len(setup), length, lines)
+
+    return stage_print(
+        printer,
+        chain(setup, _file_commands(path, recalibrate_g29, prepare_for_park)),
+        on_written=progress,
+    )
+
+
+def park_after_print(
+    printer: MarlinPrinter, sweep: SweepConfig, *, auto_push: bool
+) -> None:
     temperature = printer.get_temperatures()
     shutdown_heaters(printer)
     printer.send_command("G21")
@@ -127,7 +191,9 @@ def park_after_print(printer: MarlinPrinter, sweep: SweepConfig, *, auto_push: b
 
 
 def cooldown_and_eject(
-    printer: MarlinPrinter, sweep: SweepConfig, *,
+    printer: MarlinPrinter,
+    sweep: SweepConfig,
+    *,
     wait: Callable[[float], object] = time.sleep,
     on_temp: Callable[[Temperatures], None] | None = None,
     before_eject: Callable[[], None] | None = None,
@@ -142,8 +208,11 @@ def cooldown_and_eject(
 
 
 def wait_for_cooling(
-    printer: MarlinPrinter, sweep: SweepConfig, *,
-    wait: Callable[[float], object], on_temp: Callable[[Temperatures], None] | None = None,
+    printer: MarlinPrinter,
+    sweep: SweepConfig,
+    *,
+    wait: Callable[[float], object],
+    on_temp: Callable[[Temperatures], None] | None = None,
     skip: Callable[[], bool] | None = None,
 ) -> None:
     deadline = time.monotonic() + 3600
@@ -154,7 +223,9 @@ def wait_for_cooling(
         if temperatures.bed <= sweep.eject_temp or (skip is not None and skip()):
             return
         if time.monotonic() >= deadline:
-            raise TimeoutError("Bed did not reach the cooling threshold within one hour.")
+            raise TimeoutError(
+                "Bed did not reach the cooling threshold within one hour."
+            )
         wait(sweep.poll_interval)
 
 
@@ -166,14 +237,24 @@ def stop_after_failure(printer: MarlinPrinter) -> None:
 
 
 def _run_jobs(
-    jobs: Iterator[tuple[Path, bool]], port: str | None, baud: int,
-    sweep: SweepConfig, done_dir: Path | None = None, *, pipeline: bool = False,
+    jobs: Iterator[tuple[Path, bool]],
+    port: str | None,
+    baud: int,
+    sweep: SweepConfig,
+    done_dir: Path | None = None,
+    *,
+    pipeline: bool = False,
 ) -> None:
     first = next(jobs, None)
     if first is None:
         logger.info("Queue is empty.")
         return
-    with prevent_windows_sleep(), MarlinPrinter(port or find_ch340_port(), baud=baud, pipeline=pipeline) as printer:
+    with (
+        prevent_windows_sleep(),
+        MarlinPrinter(
+            port or find_ch340_port(), baud=baud, pipeline=pipeline
+        ) as printer,
+    ):
         try:
             for path, eject in chain((first,), jobs):
                 logger.info("Printing %s", path.name)
@@ -195,8 +276,13 @@ def _run_jobs(
 
 
 def run_explicit_queue(
-    jobs: Sequence[tuple[Path, int]], port: str | None = None, baud: int = 115200,
-    sweep: SweepConfig = SweepConfig(), skip_final_eject: bool = False, *, pipeline: bool = False,
+    jobs: Sequence[tuple[Path, int]],
+    port: str | None = None,
+    baud: int = 115200,
+    sweep: SweepConfig = SweepConfig(),
+    skip_final_eject: bool = False,
+    *,
+    pipeline: bool = False,
 ) -> None:
     for path, count in jobs:
         if not path.is_file():
@@ -205,14 +291,28 @@ def run_explicit_queue(
             raise ValueError("Repeat count must be positive.")
     total = sum(count for _, count in jobs)
     copies = (path for path, count in jobs for _ in range(count))
-    _run_jobs(((path, not (skip_final_eject and index == total))
-               for index, path in enumerate(copies, 1)), port, baud, sweep, pipeline=pipeline)
+    _run_jobs(
+        (
+            (path, not (skip_final_eject and index == total))
+            for index, path in enumerate(copies, 1)
+        ),
+        port,
+        baud,
+        sweep,
+        pipeline=pipeline,
+    )
 
 
 def run_folder_queue(
-    queue_dir: Path, done_dir: Path, port: str | None = None, baud: int = 115200,
-    sweep: SweepConfig = SweepConfig(), watch: bool = False, watch_interval: float = 5.0,
-    *, pipeline: bool = False,
+    queue_dir: Path,
+    done_dir: Path,
+    port: str | None = None,
+    baud: int = 115200,
+    sweep: SweepConfig = SweepConfig(),
+    watch: bool = False,
+    watch_interval: float = 5.0,
+    *,
+    pipeline: bool = False,
 ) -> None:
     if queue_dir.resolve() == done_dir.resolve():
         raise ValueError("Queue and done directories must be different.")
@@ -222,8 +322,11 @@ def run_folder_queue(
     def jobs() -> Iterable[tuple[Path, bool]]:
         while True:
             files = sorted(
-                (path for path in queue_dir.iterdir()
-                 if path.suffix.lower() == ".gcode" and path.is_file()),
+                (
+                    path
+                    for path in queue_dir.iterdir()
+                    if path.suffix.lower() == ".gcode" and path.is_file()
+                ),
                 key=lambda path: path.name.casefold(),
             )
             if files:

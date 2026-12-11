@@ -1,6 +1,6 @@
 # Kobra Neo Queue
 
-Run a local print queue for an Anycubic Kobra Neo on Marlin over USB. Use the web studio for uploads, live progress, calibration, and manual bed clearing. Use the CLI to run a batch of G-code files or watch a folder.
+Run a local print queue for an Anycubic Kobra Neo on Marlin. Use the web studio to print from the printer’s microSD card and monitor progress over USB. Use the CLI to stream a batch of G-code files or watch a folder.
 
 ## Start the web studio
 
@@ -9,7 +9,13 @@ make install
 make web
 ```
 
+Run `make` for the common commands and the grouped list of printer, batch, and development tools.
+
 Open [localhost:8765](http://127.0.0.1:8765). Click **Connect** for CH340 auto-detection or enter a serial port such as `COM3` or `/dev/ttyUSB0`. Use **Queue → Add G-code** to upload a sliced file, then click **Start** in **Monitor**.
+
+Leave a readable microSD card in the printer and look for **SD ready** in the header. ForgeQueue shows **Uploading to SD** while it copies the complete job over USB. The printer takes over once the dashboard shows **Printing**. From then on, the printer can finish with the browser closed, the server stopped, or USB unplugged. Keep the printer powered and the card inserted. [Marlin media printing](https://marlinfw.org/docs/features/media_printing.html)
+
+If USB drops during an SD print, ForgeQueue retries the printer connection automatically. It also checks for the SD print when the server restarts, using the last port and baud rate. **Disconnect** leaves USB disconnected until you choose **Connect** or restart the server. A recovered print appears in Monitor. Inspect and clear the bed before starting another job. Follow-up copies, cooldown monitoring, and automatic push-off require the studio to stay connected. Use the printer controls to manage a print that was started at the printer or rediscovered after reconnecting.
 
 ![ForgeQueue dashboard during a simulated print](docs/screenshots/dashboard-dark.png)
 
@@ -27,9 +33,11 @@ Run `make simulate` to try the same controls against a virtual printer. The demo
 
 ForgeQueue reuses the printer's existing mesh by default, replacing the slicer's `G29` with `M420 S1` after homing. If the printer reports no mesh, ForgeQueue keeps the slicer's leveling command. Enable **Recalibrate Bed (G29)** in the web queue settings to probe on each copy.
 
-The **Anycubic Kobra Neo - ForgeQueue** printer preset inherits OrcaSlicer's built-in original Kobra Neo 0.4 mm profile. Enable **Anycubic Kobra Neo** in OrcaSlicer's printer setup, then import the JSON from [orca/](orca/) through **File → Import → Import Configs** and select the imported printer. Use the built-in Kobra Neo process and filament presets as your starting point.
+Enable **Anycubic Kobra Neo** with the 0.4 mm nozzle in OrcaSlicer's printer setup, then run `make orca`. Reopen OrcaSlicer and select **Anycubic Kobra Neo - ForgeQueue**. The command installs the bundled preset in the active user profile and preserves any existing preset with that name. Use the built-in Kobra Neo process and filament presets as your starting point.
 
-The preset uses OrcaSlicer's **OctoPrint** host with `http://127.0.0.1:8765` for both the upload and Device URLs. Start the studio with `make web`. Click **Test** in the printer's connection settings to check the host, then use **Device → Connect** to open the printer's USB connection. For a studio running on another computer, set both URLs to that computer's LAN IP and port. Use the LAN setup above.
+For a portable install or when both native and Flatpak configs are present, set `ORCA_CONFIG` to the directory that contains `OrcaSlicer.conf`. You can find it through **Help → Show Configuration Folder**. You can also import the JSON from [orca/](orca/) through **File → Import → Import Configs**. [OrcaSlicer profile locations](https://github.com/OrcaSlicer/OrcaSlicer/wiki/user_profiles)
+
+The preset uses OrcaSlicer's **OctoPrint** host with `http://127.0.0.1:8765` for both the upload and Device URLs. For a different local port, use the same `WEB_PORT` when running `make orca` and `make web`. Click **Test** in the printer's connection settings to check the host, then use **Device → Connect** to open the printer's USB connection. For a studio running on another computer, set both URLs to that computer's LAN IP and port. Use the LAN setup above.
 
 Slice a plate and choose **Send** from the print/export menu. Send plain `.gcode` to the root of the file library.
 
@@ -43,11 +51,11 @@ Use the printer preset's connection settings to change host URLs. The built-in p
 
 Use **Monitor → Motion and extrusion → Test Dry-Sweep** with an empty bed and check clearance over the entire sweep. Automatic push-off moves behind the part, lowers to the configured sweep height, pushes toward Y=0, and lifts clear. Verify the setup with the actual plate and parts under supervision before enabling **Automatic push-off** in web queue settings or using the CLI's ejection modes. The default cooling threshold is 28 °C and the default sweep height is 2 mm. The workflow turns off the heaters and waits for the threshold before moving to eject. **Skip cooldown** allows an operator to authorize early ejection for the current copy.
 
-**Cancel** stops streaming at a command boundary. ForgeQueue waits for buffered moves, turns off the heaters and part fan, and keeps the printer connected. Clear the bed, then start the remaining queue when ready.
+**Cancel** requests a firmware abort during an SD print. ForgeQueue turns off the heaters and part fan after the printer confirms the stop. Clear the bed, then start the remaining queue when ready.
 
 **Cancel operation** appears while calibration or maintenance is active, including between paper-test steps. ForgeQueue lets the current firmware command finish, skips the remaining commands, and turns off both heaters. A running PID tune or probing command can take time to finish.
 
-**Emergency stop** writes `M112`, stops the host queue, and latches the session. Reset the printer and disconnect and reconnect the studio before continuing. Inspect the bed after an interrupted print. Firmware with Marlin's emergency parser can process `M112` during blocking commands. Use the printer's physical controls or power switch if firmware or USB stops responding. The server also requests a stop when closing an open printer session.
+**Emergency stop** writes `M112`, stops the host queue, and latches the session. Reset the printer and disconnect and reconnect the studio before continuing. Inspect the bed after an interrupted print. Firmware with Marlin's emergency parser can process `M112` during blocking commands. Use the printer's physical controls or power switch if firmware or USB stops responding.
 
 ## CLI
 
@@ -64,14 +72,14 @@ uv run kobra-queue web --host 127.0.0.1 --web-port 8765
 
 CLI queue mode uses automatic ejection. `--skip-final-eject` skips ejection on the last copy of an explicit batch. Folder mode moves files to `done/` after printing and ejection. To feed watch mode, finish copying each file under a temporary extension and rename it to `.gcode` when ready.
 
-**Pause** stops sending print commands at a command boundary. The printer can still execute buffered moves while they drain. The console supports one G-code command per submission. During streaming, only status and live tuning commands are accepted. Use **Calibration** for bed mesh, auto-level, paper-test offset, PID autotune, and filament service. Jogging and EEPROM save are under **Monitor → Motion and extrusion**. Use the up and down arrow keys in the console to recall commands. Features depend on the firmware build. See [FIRMWARE.md](FIRMWARE.md).
+**Pause** asks the printer to pause reading from its SD card. The printer can still execute buffered moves while they drain. The console supports one G-code command per submission. During printing, only status and live tuning commands are accepted. Use **Calibration** for bed mesh, auto-level, paper-test offset, PID autotune, and filament service. Jogging and EEPROM save are under **Monitor → Motion and extrusion**. Use the up and down arrow keys in the console to recall commands. Features depend on the firmware build. See [FIRMWARE.md](FIRMWARE.md).
 
 ## Development
 
 Requires Python 3.10+ and `uv`. Run `make test` for parser, serial protocol, CLI, HTTP, WebSocket, and queue regression tests.
 
 - `gcode.py` parses slicer files and builds the sampled extrusion preview. Arc moves appear as straight segments between endpoints.
-- `marlin.py` owns serial framing, acknowledgments, bounded same-line resend, and emergency stop. Use `--pipeline` or `make web PIPELINE=1` to batch short moves with firmware that returns numbered acknowledgments. After a successful resend it switches back to one command in flight for the session.
+- `marlin.py` owns serial framing, acknowledgments, bounded same-line resend, and emergency stop. `sd.py` handles file transfer and verifies the saved file before the printer starts. The web server’s `--usb-stream` and `--pipeline` flags select USB streaming, which requires the host connection throughout the print.
 - `runner.py` shares print, parking, cooldown, and ejection logic between the CLI and web app.
 - `controller.py` coordinates connection state, job copies, calibration, and file operations.
 - `server.py` serves the HTTP API, WebSocket updates, and frontend.

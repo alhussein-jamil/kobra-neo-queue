@@ -5,9 +5,9 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Sequence
 
 from .gcode import parse_queue_args
 from .marlin import MarlinError
@@ -18,7 +18,6 @@ from .runner import (
     run_explicit_queue,
     run_folder_queue,
 )
-
 
 GRIPPER_PARTS_REMAINING: list[tuple[str, int]] = [
     ("01a_winch_base_v3.gcode", 3),
@@ -124,7 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_check = sub.add_parser("check", help="Verify COM port, M115 firmware info, and M105 temps.")
+    p_check = sub.add_parser(
+        "check", help="Verify COM port, M115 firmware info, and M105 temps."
+    )
     _add_connection_args(p_check)
 
     p_dry = sub.add_parser(
@@ -140,7 +141,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_connection_args(p_run)
     _add_sweep_args(p_run)
-    p_run.add_argument("--pipeline", action="store_true", help="Batch short moves when firmware supports numbered ACKs.")
+    p_run.add_argument(
+        "--pipeline",
+        action="store_true",
+        help="Batch short moves when firmware supports numbered ACKs.",
+    )
     p_run.add_argument(
         "files",
         nargs="*",
@@ -176,7 +181,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_connection_args(p_web)
     _add_sweep_args(p_web)
-    p_web.add_argument("--pipeline", action="store_true", help="Batch short moves when firmware supports numbered ACKs.")
+    transport = p_web.add_mutually_exclusive_group()
+    transport.add_argument(
+        "--usb-stream",
+        action="store_true",
+        help="Stream prints over USB instead of the printer SD card.",
+    )
+    transport.add_argument(
+        "--pipeline",
+        action="store_true",
+        help="Stream prints over USB with batched moves when supported.",
+    )
     p_web.add_argument(
         "--host",
         default="127.0.0.1",
@@ -188,8 +203,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=8765,
         help="HTTP/WebSocket port (default: 8765).",
     )
-    p_web.add_argument("--simulate", action="store_true", help="Run the web studio with a virtual printer.")
-    p_web.add_argument("--preload-gripper", action="store_true", help="Queue known gripper parts from sliced_gripper/.")
+    p_web.add_argument(
+        "--simulate",
+        action="store_true",
+        help="Run the web studio with a virtual printer.",
+    )
+    p_web.add_argument(
+        "--preload-gripper",
+        action="store_true",
+        help="Queue known gripper parts from sliced_gripper/.",
+    )
     p_web.add_argument(
         "--auto-connect",
         action="store_true",
@@ -199,7 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     _setup_logging(args.log_dir, verbose=args.verbose)
@@ -246,16 +269,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         if args.command == "web":
             import uvicorn
-            from .server import PrinterManager, create_app
 
             from .marlin import MarlinPrinter
+            from .server import PrinterManager, create_app
             from .simulator import SimulatedPrinter
 
             manager = PrinterManager(
-                port=args.port, baud=args.baud, sweep=sweep, simulated=args.simulate, pipeline=args.pipeline,
+                port=args.port,
+                baud=args.baud,
+                sweep=sweep,
+                simulated=args.simulate,
+                pipeline=args.pipeline,
+                usb_stream=args.usb_stream,
                 printer_factory=SimulatedPrinter if args.simulate else MarlinPrinter,
                 upload_dir=Path("simulation_queue" if args.simulate else "queue"),
-                sliced_dir=Path("simulation_queue/sliced" if args.simulate else "sliced_gripper"),
+                sliced_dir=Path(
+                    "simulation_queue/sliced" if args.simulate else "sliced_gripper"
+                ),
             )
             if args.preload_gripper:
                 for name, copies in GRIPPER_PARTS_REMAINING:
@@ -267,7 +297,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         else:
                             manager.queue_file(name, copies, "Gripper")
             app = create_app(manager, auto_connect=args.auto_connect or args.simulate)
-            logger.info("Starting web UI on http://127.0.0.1:%d (bind %s)", args.web_port, args.host)
+            logger.info(
+                "Starting web UI on http://127.0.0.1:%d (bind %s)",
+                args.web_port,
+                args.host,
+            )
             uvicorn.run(app, host=args.host, port=args.web_port, log_level="warning")
             return 0
 

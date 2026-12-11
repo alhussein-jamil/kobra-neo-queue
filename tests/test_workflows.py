@@ -1,16 +1,21 @@
 """Regression coverage for queue transitions, files, and numbered serial framing."""
 
-from collections import deque
-from pathlib import Path
 import threading
 import time
+from collections import deque
+from pathlib import Path
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from kobra_queue.controller import PrinterManager
 from kobra_queue.gcode import parse_gcode_preview
-from kobra_queue.marlin import MarlinError, MarlinPrinter, Temperatures, _marlin_checksum
+from kobra_queue.marlin import (
+    MarlinError,
+    MarlinPrinter,
+    Temperatures,
+    _marlin_checksum,
+)
 from kobra_queue.runner import SweepConfig, run_folder_queue
 from kobra_queue.server import create_app
 
@@ -35,6 +40,9 @@ class Firmware:
     def reset_input_buffer(self):
         self.responses.clear()
 
+    def open(self):
+        self.closed = False
+
     def write(self, data):
         if data == b"\nM112\n":
             self.frames.append("M112")
@@ -44,19 +52,31 @@ class Firmware:
         number, command = payload.split(" ", 1)
         self.frames.append(command)
         if command == "M115":
-            self.responses.append(b"FIRMWARE_NAME:Marlin Kobra Neo SOURCE_CODE_URL:test\n")
+            self.responses.append(
+                b"FIRMWARE_NAME:Marlin Kobra Neo SOURCE_CODE_URL:test\n"
+            )
             if self.auto_temperature:
                 self.responses.append(b"Cap:AUTOREPORT_TEMP:1\n")
         if command == "M420 V" and self.has_mesh:
-            self.responses.extend((b"Bilinear Leveling Grid:\n", b"0 -0.02 0.01\n", b"1 0.01 0.02\n"))
+            self.responses.extend(
+                (b"Bilinear Leveling Grid:\n", b"0 -0.02 0.01\n", b"1 0.01 0.02\n")
+            )
         if command == "M105":
             self.responses.append(f"ok {number} T:23.0 /0 B:24.0 /0\n".encode())
         elif command == "G1 X40 E1" and self.bad_resend:
             self.responses.extend((b"Resend: 1\n", b"ok\n"))
         elif command == "G1 X40 E1" and self.resend:
             self.resend = False
-            self.responses.extend((b"Error:checksum mismatch\n", f"Resend: {number[1:]}\n".encode(), b"ok\n"))
-        elif (command in {"G1 X40 E1", "G29"} or command.startswith("M303 ")) and not self.block_stream.is_set():
+            self.responses.extend(
+                (
+                    b"Error:checksum mismatch\n",
+                    f"Resend: {number[1:]}\n".encode(),
+                    b"ok\n",
+                )
+            )
+        elif (
+            command in {"G1 X40 E1", "G29"} or command.startswith("M303 ")
+        ) and not self.block_stream.is_set():
             self.waiting.set()
         else:
             self.responses.append(f"ok {number} P7 B3\n".encode())
@@ -70,6 +90,69 @@ class Firmware:
 
     def close(self):
         self.closed = True
+
+
+class SDFirmware(Firmware):
+    def __init__(self):
+        super().__init__()
+        self.card_inserted = True
+        self.write_fails = False
+        self.drop_usb = False
+        self.sd_commands = []
+        self.sd_file = ""
+        self.sd_saving = self.sd_active = self.sd_paused = False
+        self.sd_finished = False
+
+    def write(self, data):
+        if self.drop_usb:
+            raise OSError("USB was disconnected")
+        command = data.decode("ascii").strip().partition(" ")[2].split("*", 1)[0]
+        if command == "M21":
+            self.responses.append(
+                b"echo:SD card ok\n" if self.card_inserted else b"echo:SD init fail\n"
+            )
+        elif command == "M29" and self.sd_saving:
+            self.sd_saving = False
+            self.responses.append(b"Done saving file.\n")
+        elif self.sd_saving:
+            self.sd_commands.append(command)
+            self.frames.append(command)
+            self.responses.append(b"ok\n")
+            return len(data)
+        elif command.startswith("M28 "):
+            if not self.write_fails:
+                self.sd_saving = True
+                self.sd_file = command.split("/", 1)[1]
+                self.responses.append(f"Writing to file: {self.sd_file}\n".encode())
+        elif command.startswith("M23 "):
+            size = sum(len(line) + 2 for line in self.sd_commands)
+            self.responses.append(
+                f"File opened: {self.sd_file} Size: {size}\n".encode()
+            )
+        elif command == "M24":
+            self.sd_active = True
+            self.sd_paused = False
+        elif command == "M25":
+            self.sd_paused = True
+        elif command == "M524":
+            self.sd_active = self.sd_paused = False
+        elif command == "M27":
+            if self.sd_active and self.sd_finished:
+                self.sd_active = False
+                self.responses.append(
+                    self.sd_commands[-1].removeprefix("M118 ").encode() + b"\n"
+                )
+            if self.sd_active and not self.sd_paused:
+                size = sum(len(line) + 2 for line in self.sd_commands)
+                self.responses.append(f"SD printing byte {size // 2}/{size}\n".encode())
+            else:
+                self.responses.append(b"Not SD printing\n")
+        elif command == "M27 C":
+            filename = self.sd_file if self.sd_active else "(no file)"
+            self.responses.append(f"Current file: {filename}\n".encode())
+        elif command.startswith("M118 "):
+            self.responses.append(command.removeprefix("M118 ").encode() + b"\n")
+        return super().write(data)
 
 
 @pytest.fixture
@@ -87,14 +170,189 @@ def printer(monkeypatch):
     return firmware
 
 
-def wait_state(client, expected):
-    until = time.monotonic() + 3
+@pytest.fixture
+def sd_printer(printer, monkeypatch):
+    firmware = SDFirmware()
+    monkeypatch.setattr("kobra_queue.marlin.serial.Serial", lambda **options: firmware)
+    return firmware
+
+
+def wait_state(client, expected, timeout=3):
+    until = time.monotonic() + timeout
     while time.monotonic() < until:
         state = client.get("/api/state").json()
         if state["state"] == expected:
             return state
         time.sleep(0.01)
     pytest.fail(f"Expected {expected}, got {state['state']}: {state['last_error']}")
+
+
+def start_sd_print(client):
+    client.post("/api/printer/connect").raise_for_status()
+    assert client.get("/api/state").json()["sd_card"] == "ready"
+    client.post("/api/upload", files={"file": ("part.gcode", GCODE)}).raise_for_status()
+    client.post("/api/queue/start").raise_for_status()
+    return wait_state(client, "printing")["active_job"]
+
+
+def test_sd_print_survives_disconnect_and_server_restart(tmp_path, sd_printer):
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        start_sd_print(client)
+        client.post("/api/printer/disconnect").raise_for_status()
+        assert sd_printer.sd_active and sd_printer.closed
+        assert not client.get("/api/state").json()["reconnecting"]
+        client.post("/api/printer/connect").raise_for_status()
+        state = wait_state(client, "sd_external")
+        assert 49 < state["progress_pct"] < 51
+        assert client.post("/api/queue/start").status_code == 409
+    assert sd_printer.sd_active and sd_printer.closed
+    assert "M112" not in sd_printer.frames
+    # Finish while the host is offline. A fresh server still requires bed clearance.
+    sd_printer.sd_active = False
+    with TestClient(
+        create_app(PrinterManager(upload_dir=tmp_path)), base_url="http://localhost"
+    ) as client:
+        assert wait_state(client, "awaiting_clear", timeout=8)["clear_prompt"]
+        assert sd_printer.port == "TEST"
+
+
+def test_sd_print_survives_usb_loss(tmp_path, sd_printer):
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        start_sd_print(client)
+        sd_printer.drop_usb = True
+        state = wait_state(client, "disconnected")
+        assert state["history"][0]["status"] == "unverified"
+        assert state["reconnecting"]
+        assert sd_printer.sd_active
+        sd_printer.drop_usb = False
+        state = wait_state(client, "sd_external", timeout=8)
+        assert state["sd_external"]["filename"] == "part.gcode"
+        assert not state["reconnecting"]
+        assert sd_printer.frames.count("M24") == 1
+    assert "M112" not in sd_printer.frames
+
+
+def test_sd_print_survives_host_shutdown_with_managed_job(tmp_path, sd_printer):
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        start_sd_print(client)
+    assert sd_printer.sd_active and sd_printer.closed
+    sd_printer.drop_usb = True
+    app = create_app(PrinterManager(upload_dir=tmp_path), auto_connect=True)
+    with TestClient(app, base_url="http://localhost") as client:
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            state = client.get("/api/state").json()
+            if "USB was disconnected" in state["last_error"]:
+                break
+            time.sleep(0.02)
+        assert state["reconnecting"] and "USB was disconnected" in state["last_error"]
+        sd_printer.drop_usb = False
+        state = wait_state(client, "sd_external", timeout=8)
+        assert state["sd_external"]["filename"] == "part.gcode"
+        assert sd_printer.port == "TEST"
+        assert sd_printer.frames.count("M24") == 1
+    assert "M112" not in sd_printer.frames
+
+
+def test_sd_print_runs_uploaded_file_and_finishes(tmp_path, sd_printer):
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        start_sd_print(client)
+        assert sd_printer.sd_commands[:4] == ["G21", "G90", "M82", "G28"]
+        assert (
+            "G1 X40 E1" in sd_printer.sd_commands
+            and "M84" not in sd_printer.sd_commands
+        )
+        assert sd_printer.sd_commands[-5:-1] == ["M400", "M104 S0", "M140 S0", "M107"]
+        assert sd_printer.frames.index("M29") < sd_printer.frames.index("M24")
+        sd_printer.sd_finished = True
+        state = wait_state(client, "awaiting_clear")
+        assert state["history"][0]["status"] == "done"
+        assert f"M30 /{sd_printer.sd_file}" in sd_printer.frames
+    assert "M112" not in sd_printer.frames
+
+
+def test_sd_pause_resume_and_cancel_use_firmware_controls(tmp_path, sd_printer):
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        job = start_sd_print(client)
+        client.post("/api/printer/pause").raise_for_status()
+        deadline = time.monotonic() + 2
+        while not sd_printer.sd_paused and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert sd_printer.sd_paused
+        client.post("/api/printer/resume").raise_for_status()
+        deadline = time.monotonic() + 2
+        while sd_printer.sd_paused and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not sd_printer.sd_paused
+        client.post(f"/api/queue/{job['id']}/cancel").raise_for_status()
+        state = wait_state(client, "awaiting_clear")
+        assert state["history"][0]["status"] == "cancelled"
+        assert "M524" in sd_printer.frames
+    assert "M112" not in sd_printer.frames
+
+
+def test_sd_missing_and_failed_write_never_start_usb_print(tmp_path, sd_printer):
+    sd_printer.card_inserted = False
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        client.post("/api/printer/connect").raise_for_status()
+        assert client.get("/api/state").json()["sd_card"] == "missing"
+        client.post(
+            "/api/upload", files={"file": ("part.gcode", GCODE)}
+        ).raise_for_status()
+        assert client.post("/api/queue/start").status_code == 409
+        client.post("/api/printer/disconnect").raise_for_status()
+        sd_printer.card_inserted = True
+        sd_printer.write_fails = True
+        client.post("/api/printer/connect").raise_for_status()
+        client.post("/api/queue/start").raise_for_status()
+        assert wait_state(client, "idle")["history"][0]["status"] == "failed"
+        assert not {"G28", "G1 X40 E1", "M24", "M112"}.intersection(sd_printer.frames)
+
+
+def test_sd_interrupted_upload_can_reconnect_without_starting_partial_job(
+    tmp_path, sd_printer, monkeypatch
+):
+    write = sd_printer.write
+
+    def interrupt_transfer(data):
+        if sd_printer.sd_saving and b"G1 X40 E1" in data:
+            raise OSError("USB was disconnected during upload")
+        return write(data)
+
+    monkeypatch.setattr(sd_printer, "write", interrupt_transfer)
+    with TestClient(
+        create_app(PrinterManager(port="TEST", upload_dir=tmp_path)),
+        base_url="http://localhost",
+    ) as client:
+        client.post("/api/printer/connect").raise_for_status()
+        client.post(
+            "/api/upload", files={"file": ("part.gcode", GCODE)}
+        ).raise_for_status()
+        client.post("/api/queue/start").raise_for_status()
+        assert wait_state(client, "disconnected")["history"][0]["status"] == "failed"
+        assert sd_printer.sd_saving and not sd_printer.sd_active
+        client.post("/api/printer/connect").raise_for_status()
+        assert wait_state(client, "idle")["sd_card"] == "ready"
+        assert not sd_printer.sd_saving
+        assert "M24" not in sd_printer.frames and "M112" not in sd_printer.frames
 
 
 def test_serial_resends_current_frame_and_latches_stop(printer):
@@ -115,7 +373,12 @@ def test_serial_resends_current_frame_and_latches_stop(printer):
 
 
 def test_api_upload_queue_gate_and_history(tmp_path, printer):
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path / "queue", sliced_dir=tmp_path / "sliced")
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path / "queue",
+        sliced_dir=tmp_path / "sliced",
+    )
     with TestClient(create_app(manager), base_url="http://localhost") as client:
         assert client.get("/").status_code == 200
         assert client.get("/static/studio.js").status_code == 200
@@ -125,35 +388,71 @@ def test_api_upload_queue_gate_and_history(tmp_path, printer):
         bad = client.post("/api/upload", files={"file": ("reserved.gcode", b"M112\n")})
         assert bad.status_code == 400
         assert not list(manager.upload_dir.iterdir())
-        reply = client.post("/api/upload", files={"file": ("part.GCODE", GCODE)}, data={"repeat_count": 2})
+        reply = client.post(
+            "/api/upload",
+            files={"file": ("part.GCODE", GCODE)},
+            data={"repeat_count": 2},
+        )
         assert reply.status_code == 200
         first = reply.json()["job"]
-        second = client.post("/api/upload", files={"file": ("part.GCODE", b"G28\n")}).json()["job"]
+        second = client.post(
+            "/api/upload", files={"file": ("part.GCODE", b"G28\n")}
+        ).json()["job"]
         assert first["filename"] != second["filename"]
         assert (manager.upload_dir / "part.GCODE").read_bytes() == GCODE
         assert client.delete("/api/files/part.GCODE").status_code == 409
-        assert client.post("/api/queue", json={"filename": "../part.GCODE"}).status_code == 400
+        assert (
+            client.post("/api/queue", json={"filename": "../part.GCODE"}).status_code
+            == 400
+        )
         assert client.post("/api/queue/bed-clear").status_code == 409
-        assert client.put("/api/queue/reorder", json={"order": [first["id"], first["id"], second["id"]]}).status_code == 200
+        assert (
+            client.put(
+                "/api/queue/reorder",
+                json={"order": [first["id"], first["id"], second["id"]]},
+            ).status_code
+            == 200
+        )
         assert client.post("/api/queue/start").status_code == 200
         previous_clear_id = None
         for expected in [2, 1, 0]:
             state = wait_state(client, "awaiting_clear")
-            assert sum(job["repeat_count"] - job["completed_copies"] for job in state["queue"]) == expected
+            assert (
+                sum(
+                    job["repeat_count"] - job["completed_copies"]
+                    for job in state["queue"]
+                )
+                == expected
+            )
             clear_id = state["clear_id"]
             assert clear_id != previous_clear_id
             if previous_clear_id:
-                stale = client.post("/api/queue/bed-clear", json={"clear_id": previous_clear_id})
+                stale = client.post(
+                    "/api/queue/bed-clear", json={"clear_id": previous_clear_id}
+                )
                 assert stale.status_code == 409
-            assert client.post("/api/queue/bed-clear", json={"clear_id": clear_id}).status_code == 200
+            assert (
+                client.post(
+                    "/api/queue/bed-clear", json={"clear_id": clear_id}
+                ).status_code
+                == 200
+            )
             previous_clear_id = clear_id
         state = wait_state(client, "idle")
         assert [item["completed_copies"] for item in state["history"]] == [1, 2]
         assert "M84" not in printer.frames
         assert "G1 Y0 F1200" not in printer.frames
         assert client.post(f"/api/history/{first['id']}/requeue").status_code == 200
-        assert client.post("/api/queue/start", headers={"Origin": "http://evil.example"}).status_code == 403
-        assert client.get("/api/state", headers={"Host": "evil.example"}).status_code == 403
+        assert (
+            client.post(
+                "/api/queue/start", headers={"Origin": "http://evil.example"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get("/api/state", headers={"Host": "evil.example"}).status_code
+            == 403
+        )
         with client.websocket_connect("ws://localhost/ws?user=Desk") as ws:
             assert ws.receive_json()["connected_users"] == ["Desk"]
 
@@ -162,7 +461,8 @@ def test_api_upload_queue_gate_and_history(tmp_path, printer):
             manager._record_pos(15.0, 16.0, 2.0)
             update = ws.receive_json()
             assert update == {
-                "type": "position", "studio_id": initial["studio_id"],
+                "type": "position",
+                "studio_id": initial["studio_id"],
                 "sequence": initial["sequence"] + 1,
                 "pos": {"x": 15.0, "y": 16.0, "z": 2.0},
             }
@@ -172,27 +472,49 @@ def test_api_upload_queue_gate_and_history(tmp_path, printer):
             assert "queue" in following
 
 
-@pytest.mark.parametrize(("has_mesh", "force_probe", "expected"), [
-    (True, False, "M420 S1"),
-    (False, False, "G29"),
-    (True, True, "G29"),
-])
+@pytest.mark.parametrize(
+    ("has_mesh", "force_probe", "expected"),
+    [
+        (True, False, "M420 S1"),
+        (False, False, "G29"),
+        (True, True, "G29"),
+    ],
+)
 def test_queue_bed_leveling(tmp_path, printer, has_mesh, force_probe, expected):
     printer.has_mesh = has_mesh
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path / "queue", sliced_dir=tmp_path / "sliced")
-    with TestClient(create_app(manager, auto_connect=True), base_url="http://localhost") as client:
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path / "queue",
+        sliced_dir=tmp_path / "sliced",
+    )
+    with TestClient(
+        create_app(manager, auto_connect=True), base_url="http://localhost"
+    ) as client:
         assert client.get("/api/state").json()["options"]["recalibrate_g29"] is False
         if force_probe:
-            client.post("/api/settings/options", json={"recalibrate_g29": True}).raise_for_status()
-        client.post("/api/files/local", files={"file": ("level.gcode", b"G28\nG29\nG1 X20\n")},
-                    data={"print": "true"}).raise_for_status()
+            client.post(
+                "/api/settings/options", json={"recalibrate_g29": True}
+            ).raise_for_status()
+        client.post(
+            "/api/files/local",
+            files={"file": ("level.gcode", b"G28\nG29\nG1 X20\n")},
+            data={"print": "true"},
+        ).raise_for_status()
         wait_state(client, "awaiting_clear")
-        assert [command for command in printer.frames if command in {"G29", "M420 S1"}] == [expected]
+        assert [
+            command for command in printer.frames if command in {"G29", "M420 S1"}
+        ] == [expected]
         assert printer.frames.index("G28") < printer.frames.index(expected)
 
 
 def test_orcaslicer_upload_and_print(tmp_path, printer):
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path / "queue", sliced_dir=tmp_path / "sliced")
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path / "queue",
+        sliced_dir=tmp_path / "sliced",
+    )
     endpoint = "/api/files/local"
     with TestClient(create_app(manager), base_url="http://localhost") as client:
         assert client.get("/api/version").json()["text"].startswith("OctoPrint")
@@ -203,12 +525,20 @@ def test_orcaslicer_upload_and_print(tmp_path, printer):
         assert response.json()["files"]["local"]["name"] == "orca.gcode"
         assert client.get("/api/state").json()["queue"] == []
 
-        assert client.post(endpoint, files=upload, data={"path": "nested"}).status_code == 400
-        assert client.post(endpoint, files=upload, data={"print": "true"}).status_code == 409
+        assert (
+            client.post(endpoint, files=upload, data={"path": "nested"}).status_code
+            == 400
+        )
+        assert (
+            client.post(endpoint, files=upload, data={"print": "true"}).status_code
+            == 409
+        )
         assert [path.name for path in manager.upload_dir.iterdir()] == ["orca.gcode"]
 
         assert client.post("/api/printer/connect").status_code == 200
-        queued = client.post("/api/queue", json={"filename": "orca.gcode"}).json()["job"]
+        queued = client.post("/api/queue", json={"filename": "orca.gcode"}).json()[
+            "job"
+        ]
         response = client.post(endpoint, files=upload, data={"print": "true"})
         assert response.status_code == 201
         assert response.json()["printStarted"] is True
@@ -229,25 +559,45 @@ def test_orcaslicer_upload_and_print(tmp_path, printer):
         deferred = blocked["queue"][1]
         assert (manager.upload_dir / deferred["filename"]).read_bytes() == GCODE
         assert client.delete(f"/api/queue/{queued['id']}").status_code == 200
-        assert client.post("/api/queue/bed-clear", json={"clear_id": state["clear_id"]}).status_code == 200
+        assert (
+            client.post(
+                "/api/queue/bed-clear", json={"clear_id": state["clear_id"]}
+            ).status_code
+            == 200
+        )
         finished = wait_state(client, "awaiting_clear")
         assert finished["clear_id"] != state["clear_id"]
         assert finished["history"][0]["id"] == deferred["id"]
         assert finished["history"][0]["submitted_by"] == "OrcaSlicer"
 
-        assert client.post(endpoint, files=upload, data={"print": "true"}).status_code == 409
+        assert (
+            client.post(endpoint, files=upload, data={"print": "true"}).status_code
+            == 409
+        )
         waiting = client.get("/api/state").json()
         assert waiting["worker_running"] is False
         assert len(waiting["queue"]) == 1
-        assert client.post("/api/queue/bed-clear", json={"clear_id": waiting["clear_id"]}).status_code == 200
+        assert (
+            client.post(
+                "/api/queue/bed-clear", json={"clear_id": waiting["clear_id"]}
+            ).status_code
+            == 200
+        )
         assert wait_state(client, "idle")["queue"][0]["id"] == waiting["queue"][0]["id"]
 
 
 @pytest.mark.parametrize("operation", ["autolevel", "pid/hotend"])
 def test_cancel_calibration_waits_for_current_command(tmp_path, printer, operation):
     printer.block_stream.clear()
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path, sliced_dir=tmp_path / "sliced")
-    with TestClient(create_app(manager, auto_connect=True), base_url="http://localhost") as client:
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+    )
+    with TestClient(
+        create_app(manager, auto_connect=True), base_url="http://localhost"
+    ) as client:
         client.post(f"/api/printer/{operation}").raise_for_status()
         assert printer.waiting.wait(timeout=2)
         assert client.get("/api/state").json()["can_cancel_operation"]
@@ -266,8 +616,15 @@ def test_cancel_calibration_waits_for_current_command(tmp_path, printer, operati
 
 
 def test_cancel_paper_test_between_steps(tmp_path, printer):
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path, sliced_dir=tmp_path / "sliced")
-    with TestClient(create_app(manager, auto_connect=True), base_url="http://localhost") as client:
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+    )
+    with TestClient(
+        create_app(manager, auto_connect=True), base_url="http://localhost"
+    ) as client:
         client.post("/api/calibrate/paper/start").raise_for_status()
         assert wait_state(client, "idle")["paper_test_active"]
         client.post("/api/printer/cancel-operation").raise_for_status()
@@ -279,11 +636,20 @@ def test_cancel_paper_test_between_steps(tmp_path, printer):
 
 
 @pytest.mark.parametrize("auto_temperature", [False, True])
-def test_temperature_reports_while_calibration_waits_for_ack(tmp_path, printer, auto_temperature):
+def test_temperature_reports_while_calibration_waits_for_ack(
+    tmp_path, printer, auto_temperature
+):
     printer.auto_temperature = auto_temperature
     printer.block_stream.clear()
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path, sliced_dir=tmp_path / "sliced")
-    with TestClient(create_app(manager, auto_connect=True), base_url="http://localhost") as client:
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+    )
+    with TestClient(
+        create_app(manager, auto_connect=True), base_url="http://localhost"
+    ) as client:
         assert ("M155 S2" in printer.frames) == auto_temperature
         client.post("/api/printer/autolevel").raise_for_status()
         assert printer.waiting.wait(timeout=2)
@@ -306,11 +672,22 @@ def test_temperature_reports_while_calibration_waits_for_ack(tmp_path, printer, 
 @pytest.mark.parametrize("paused", [False, True])
 def test_cancel_keeps_printer_connected_and_holds_queue(tmp_path, printer, paused):
     printer.block_stream.clear()
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path, sliced_dir=tmp_path / "sliced")
-    with TestClient(create_app(manager, auto_connect=True), base_url="http://localhost") as client:
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+    )
+    with TestClient(
+        create_app(manager, auto_connect=True), base_url="http://localhost"
+    ) as client:
         fixture = GCODE.replace(b"M84", b"G1 X60 E1\nM84")
-        job = client.post("/api/upload", files={"file": ("active.gcode", fixture)}).json()["job"]
-        next_job = client.post("/api/upload", files={"file": ("next.gcode", GCODE)}).json()["job"]
+        job = client.post(
+            "/api/upload", files={"file": ("active.gcode", fixture)}
+        ).json()["job"]
+        next_job = client.post(
+            "/api/upload", files={"file": ("next.gcode", GCODE)}
+        ).json()["job"]
         client.post("/api/queue/start").raise_for_status()
         assert printer.waiting.wait(timeout=2)
         if paused:
@@ -331,16 +708,25 @@ def test_cancel_keeps_printer_connected_and_holds_queue(tmp_path, printer, pause
         assert "M112" not in printer.frames
         assert "G1 X60 E1" not in printer.frames
         assert client.post("/api/queue/start").status_code == 409
-        client.post("/api/queue/bed-clear", json={"clear_id": state["clear_id"]}).raise_for_status()
+        client.post(
+            "/api/queue/bed-clear", json={"clear_id": state["clear_id"]}
+        ).raise_for_status()
         assert wait_state(client, "idle")["queue"][0]["id"] == next_job["id"]
 
 
 def test_emergency_stop_interrupts_in_flight_reply(tmp_path, printer):
     printer.block_stream.clear()
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path, sliced_dir=tmp_path / "sliced")
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+    )
     with TestClient(create_app(manager), base_url="http://localhost") as client:
         client.post("/api/printer/connect").raise_for_status()
-        client.post("/api/upload", files={"file": ("part.gcode", GCODE)}).raise_for_status()
+        client.post(
+            "/api/upload", files={"file": ("part.gcode", GCODE)}
+        ).raise_for_status()
         client.post("/api/queue/start").raise_for_status()
         assert printer.waiting.wait(timeout=2)
         assert client.post("/api/printer/estop").status_code == 200
@@ -382,15 +768,25 @@ def test_preview_tracks_compact_modal_commands_and_caps_segments(tmp_path: Path)
 
 def test_pausing_blocks_following_commands_and_resume_drains(tmp_path, printer):
     printer.block_stream.clear()
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path, sliced_dir=tmp_path / "sliced")
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+    )
     with TestClient(create_app(manager), base_url="http://localhost") as client:
         client.post("/api/printer/connect").raise_for_status()
         fixture = GCODE.replace(b"M84", b"G1 X60 E1\nM84")
-        client.post("/api/upload", files={"file": ("part.gcode", fixture)}).raise_for_status()
+        client.post(
+            "/api/upload", files={"file": ("part.gcode", fixture)}
+        ).raise_for_status()
         client.post("/api/queue/start").raise_for_status()
         assert printer.waiting.wait(timeout=2)
         client.post("/api/printer/pause").raise_for_status()
-        assert client.post("/api/printer/gcode", json={"command": "G28"}).status_code == 409
+        assert (
+            client.post("/api/printer/gcode", json={"command": "G28"}).status_code
+            == 409
+        )
         client.post("/api/printer/tune", json={"speed_pct": 75}).raise_for_status()
         printer.responses.append(b"ok\n")
         until = time.monotonic() + 2
@@ -404,10 +800,17 @@ def test_pausing_blocks_following_commands_and_resume_drains(tmp_path, printer):
 
 
 def test_changed_library_file_is_never_streamed(tmp_path, printer):
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path, sliced_dir=tmp_path / "sliced")
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+    )
     with TestClient(create_app(manager), base_url="http://localhost") as client:
         client.post("/api/printer/connect").raise_for_status()
-        client.post("/api/upload", files={"file": ("part.gcode", GCODE)}).raise_for_status()
+        client.post(
+            "/api/upload", files={"file": ("part.gcode", GCODE)}
+        ).raise_for_status()
         (tmp_path / "part.gcode").write_text("G28\nG1 X99\n")
         client.post("/api/queue/start").raise_for_status()
         state = wait_state(client, "error")
@@ -422,37 +825,60 @@ def test_motion_pipeline_replays_only_unaccepted_tail(monkeypatch, printer):
     ordinary_write = printer.write
 
     def write(data):
-        frames = data.splitlines(keepends=True)
+        frames = data.lstrip(b"\n").splitlines(keepends=True)
         writes.append((len(data), len(frames)))
         if len(frames) == 1:
             return ordinary_write(data)
         # Marlin rejects line two before consuming the previously accepted line.
-        printer.responses.extend((b"Error:checksum mismatch\n", b"Resend: 2\n", b"ok\n"))
+        printer.responses.extend(
+            (b"Error:checksum mismatch\n", b"Resend: 2\n", b"ok\n")
+        )
         ordinary_write(frames[0])
         return len(data)
 
     monkeypatch.setattr(printer, "write", write)
     with MarlinPrinter("TEST", ack_timeout=0.25, pipeline=True) as session:
         sent = []
-        session.stream_commands(["G1 X1", "G1 X2", "G1 X3", "M400", "G1 X4", "G1 X5"], on_sent=sent.append)
+        session.stream_commands(
+            ["G1 X1", "G1 X2", "G1 X3", "M400", "G1 X4", "G1 X5"], on_sent=sent.append
+        )
         assert sent == list(range(1, 7))
         assert writes[1][1] == 3 and writes[1][0] <= 96
         assert all(count == 1 for _, count in writes[2:])
-        assert printer.frames == ["M110 N0", "G1 X1", "G1 X2", "G1 X3", "M400", "G1 X4", "G1 X5"]
+        assert printer.frames == [
+            "M110 N0",
+            "G1 X1",
+            "G1 X2",
+            "G1 X3",
+            "M400",
+            "G1 X4",
+            "G1 X5",
+        ]
 
 
 def test_print_now_pid_and_simulator(tmp_path):
     from kobra_queue.simulator import SimulatedPrinter
 
     manager = PrinterManager(
-        simulated=True, upload_dir=tmp_path, sliced_dir=tmp_path / "sliced", printer_factory=SimulatedPrinter,
+        simulated=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+        printer_factory=SimulatedPrinter,
     )
-    with TestClient(create_app(manager, auto_connect=True), base_url="http://localhost") as client:
+    with TestClient(
+        create_app(manager, auto_connect=True), base_url="http://localhost"
+    ) as client:
         assert client.get("/api/state").json()["simulated"]
         client.post("/api/printer/pid/hotend").raise_for_status()
-        assert "Simulated PID autotune finished" in str(wait_state(client, "idle")["logs"])
-        first = client.post("/api/upload", files={"file": ("queued.gcode", GCODE)}).json()["job"]
-        now = client.post("/api/upload", files={"file": ("priority.gcode", GCODE)}).json()["job"]
+        assert "Simulated PID autotune finished" in str(
+            wait_state(client, "idle")["logs"]
+        )
+        first = client.post(
+            "/api/upload", files={"file": ("queued.gcode", GCODE)}
+        ).json()["job"]
+        now = client.post(
+            "/api/upload", files={"file": ("priority.gcode", GCODE)}
+        ).json()["job"]
         client.post(f"/api/queue/{now['id']}/start").raise_for_status()
         state = wait_state(client, "awaiting_clear")
         assert state["queue"][0]["id"] == first["id"]
@@ -471,11 +897,22 @@ def test_skip_cooldown_applies_to_one_copy(tmp_path, printer, monkeypatch):
         return result
 
     monkeypatch.setattr(printer, "write", warm_bed)
-    manager = PrinterManager(port="TEST", upload_dir=tmp_path, sliced_dir=tmp_path / "sliced")
+    manager = PrinterManager(
+        port="TEST",
+        usb_stream=True,
+        upload_dir=tmp_path,
+        sliced_dir=tmp_path / "sliced",
+    )
     with TestClient(create_app(manager), base_url="http://localhost") as client:
         client.post("/api/printer/connect").raise_for_status()
-        client.post("/api/settings/options", json={"auto_push": True}).raise_for_status()
-        client.post("/api/upload", data={"repeat_count": 2}, files={"file": ("part.gcode", GCODE)}).raise_for_status()
+        client.post(
+            "/api/settings/options", json={"auto_push": True}
+        ).raise_for_status()
+        client.post(
+            "/api/upload",
+            data={"repeat_count": 2},
+            files={"file": ("part.gcode", GCODE)},
+        ).raise_for_status()
         client.post("/api/queue/start").raise_for_status()
         wait_state(client, "cooldown")
         assert "G1 Y0 F1200" not in printer.frames

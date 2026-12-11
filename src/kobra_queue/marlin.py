@@ -5,15 +5,17 @@ from __future__ import annotations
 import logging
 import os
 import re
-import time
-from dataclasses import dataclass
 import threading
-from typing import Callable, Iterable, Optional
-
-from .gcode import MotionState, command_word, strip_gcode_line, validate_command
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from types import TracebackType
+from typing import TypedDict
 
 import serial
 import serial.tools.list_ports
+
+from .gcode import MotionState, command_word, strip_gcode_line, validate_command
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +30,20 @@ _RESEND_RE = re.compile(r"^(?:Resend:|rs)\s*(\d+)", re.IGNORECASE)
 _MESH_ROW_RE = re.compile(r"^\s*(\d+)\s+([+-]?\d+\.\d+(?:\s+[+-]?\d+\.\d+)+)\s*$")
 
 
-def parse_bed_mesh(lines: list[str]) -> Optional[dict]:
+class BedMesh(TypedDict):
+    rows: int
+    cols: int
+    grid: list[list[float]]
+    min: float
+    max: float
+    range: float
+    enabled: bool
+
+
+def parse_bed_mesh(lines: list[str]) -> BedMesh | None:
     """Parse Marlin `M420 V` bilinear leveling grid output into a structured dict."""
     rows: dict[int, list[float]] = {}
-    enabled: Optional[bool] = None
+    enabled: bool | None = None
     for line in lines:
         low = line.lower()
         if "bed leveling on" in low:
@@ -75,7 +87,7 @@ class Temperatures:
     bed_target: float
 
 
-def parse_temperatures(text: str) -> Optional[Temperatures]:
+def parse_temperatures(text: str) -> Temperatures | None:
     """Extract hotend and bed temperatures from a Marlin M105 or auto-report line."""
     m = _TEMP_RE.search(text)
     if not m:
@@ -131,16 +143,21 @@ class MarlinPrinter:
     """Numbered Marlin session with optional bounded motion batches."""
 
     def __init__(
-        self, port: str, baud: int = 115200, read_timeout: float = 0.2,
-        ack_timeout: float = 60.0, long_ack_timeout: float = 600.0,
-        *, pipeline: bool = False,
+        self,
+        port: str,
+        baud: int = 115200,
+        read_timeout: float = 0.2,
+        ack_timeout: float = 60.0,
+        long_ack_timeout: float = 600.0,
+        *,
+        pipeline: bool = False,
     ) -> None:
         self.port = port
         self.baud = baud
         self.read_timeout = read_timeout
         self.ack_timeout = ack_timeout
         self.long_ack_timeout = long_ack_timeout
-        self._ser: Optional[serial.Serial] = None
+        self._ser: serial.Serial | None = None
         self._write_lock = threading.Lock()
         self._command_lock = threading.Lock()
         self._stopped = threading.Event()
@@ -149,8 +166,12 @@ class MarlinPrinter:
         self.pipeline = pipeline
         self._numbered_ack = False
         self._rx_buf = bytearray()
-        self.on_temperature: Optional[Callable[[Temperatures], None]] = None
-        self.before_command: Optional[Callable[[], None]] = None
+        self.sd_completion_message = ""
+        self.sd_completed = False
+        self.sd_print_active = False
+        self._sd_saving = False
+        self.on_temperature: Callable[[Temperatures], None] | None = None
+        self.before_command: Callable[[], None] | None = None
         self.resend_count = 0
         self.in_flight_count = 0
 
@@ -158,9 +179,16 @@ class MarlinPrinter:
         try:
             options = {"exclusive": True} if os.name == "posix" else {}
             self._ser = serial.Serial(
-                port=self.port, baudrate=self.baud, timeout=self.read_timeout,
-                write_timeout=1.0, **options,
+                port=None,
+                baudrate=self.baud,
+                timeout=self.read_timeout,
+                write_timeout=1.0,
+                **options,
             )
+            # Opening the monitor connection should not pulse a printer reset.
+            self._ser.dtr = self._ser.rts = False
+            self._ser.port = self.port
+            self._ser.open()
             if self._stopped.wait(2.5):
                 raise InterruptedError("Printer stopped.")
             self._ser.reset_input_buffer()
@@ -168,9 +196,11 @@ class MarlinPrinter:
             self._line_no = 1
             self.resend_count = 0
             reset = "N0 M110 N0"
-            self._write(f"{reset}*{_marlin_checksum(reset)}\n".encode("ascii"))
+            self._write(f"\n{reset}*{_marlin_checksum(reset)}\n".encode("ascii"))
             lines, _ = self._response(self.ack_timeout)
-            self._numbered_ack = any(re.match(r"ok\s+N0\b", line, re.IGNORECASE) for line in lines)
+            self._numbered_ack = any(
+                re.match(r"ok\s+N0\b", line, re.IGNORECASE) for line in lines
+            )
             self._usable = True
         except (OSError, MarlinError) as exc:
             self.close()
@@ -188,11 +218,20 @@ class MarlinPrinter:
                 self._ser.close()
                 self._ser = None
 
-    def __enter__(self) -> MarlinPrinter:
+    def detach(self) -> None:
+        """Stop waiting for serial replies and release USB without sending G-code."""
+        self._stopped.set()
+
+    def __enter__(self) -> MarlinPrinter:  # noqa: PYI034
         self.connect()
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         self.close()
 
     def _write(self, frame: bytes) -> None:
@@ -203,9 +242,12 @@ class MarlinPrinter:
                 raise MarlinError("Incomplete serial write.")
 
     def _response(
-        self, timeout: float, number: Optional[int] = None,
-        on_temp: Optional[Callable[[Temperatures], None]] = None,
-        *, batch_end: int | None = None,
+        self,
+        timeout: float,
+        number: int | None = None,
+        on_temp: Callable[[Temperatures], None] | None = None,
+        *,
+        batch_end: int | None = None,
     ) -> tuple[list[str], int | None]:
         connection = self._ser
         if connection is None:
@@ -225,6 +267,11 @@ class MarlinPrinter:
             line = self._rx_buf.decode("utf-8", errors="replace").strip()
             self._rx_buf.clear()
             lower = line.lower()
+            if (
+                self.sd_completion_message
+                and line.removeprefix("echo:").strip() == self.sd_completion_message
+            ):
+                self.sd_completed = True
             if lower == "start" and number is not None:
                 raise MarlinError("Marlin restarted during the serial session.")
             request = _RESEND_RE.match(line)
@@ -244,7 +291,9 @@ class MarlinPrinter:
             if lower.startswith("echo:busy:"):
                 continue
             # M105 callers already publish the temperature from their own acknowledged reply.
-            listener = on_temp or (self.on_temperature if not lower.startswith("ok") else None)
+            listener = on_temp or (
+                self.on_temperature if not lower.startswith("ok") else None
+            )
             if listener and (temperatures := parse_temperatures(line)):
                 listener(temperatures)
             if line and len(lines) < 1024:
@@ -253,11 +302,17 @@ class MarlinPrinter:
                 acknowledged = re.match(r"ok\s+N(\d+)", line, re.IGNORECASE)
                 if resend is not None:
                     if acknowledged:
-                        raise MarlinError(f"Expected an unnumbered resend acknowledgment: {line}")
+                        raise MarlinError(
+                            f"Expected an unnumbered resend acknowledgment: {line}"
+                        )
                     return [], resend
                 if batch_end is not None and not acknowledged:
                     raise MarlinError(f"Expected a numbered acknowledgment: {line}")
-                if acknowledged and number is not None and int(acknowledged[1]) != number:
+                if (
+                    acknowledged
+                    and number is not None
+                    and int(acknowledged[1]) != number
+                ):
                     raise MarlinError(f"Unexpected acknowledgment: {line}")
                 if error:
                     raise MarlinCommandError(error)
@@ -265,8 +320,12 @@ class MarlinPrinter:
         raise MarlinError(f"Timed out after {timeout:g}s waiting for Marlin 'ok'.")
 
     def send_command(
-        self, cmd: str, max_resends: int = 5,
-        *, on_temp: Optional[Callable[[Temperatures], None]] = None, require_numbered: bool = False,
+        self,
+        cmd: str,
+        max_resends: int = 5,
+        *,
+        on_temp: Callable[[Temperatures], None] | None = None,
+        require_numbered: bool = False,
     ) -> list[str]:
         clean = strip_gcode_line(cmd)
         if not clean:
@@ -280,22 +339,34 @@ class MarlinPrinter:
             if not self._usable:
                 raise MarlinError("Serial session needs reconnecting.")
             frame = self._frame(self._line_no, clean)
-            timeout = self.long_ack_timeout if word in _LONG_COMMANDS else self.ack_timeout
+            timeout = (
+                self.long_ack_timeout
+                if self.sd_print_active or word in _LONG_COMMANDS
+                else self.ack_timeout
+            )
             self.in_flight_count = 1
             try:
+                if word == "M28":
+                    self._sd_saving = True
                 for _ in range(max_resends + 1):
                     self._write(frame)
                     lines, resend = self._response(
-                        timeout, self._line_no, on_temp,
+                        timeout,
+                        self._line_no,
+                        on_temp,
                         batch_end=self._line_no if require_numbered else None,
                     )
                     if resend is None:
                         self._line_no += 1
+                        if word == "M29":
+                            self._sd_saving = False
                         return lines
                     self.resend_count += 1
                 raise MarlinError(f"Exceeded resend limit at line {self._line_no}.")
             except MarlinCommandError:
                 self._line_no += 1
+                if word == "M29":
+                    self._sd_saving = False
                 raise
             except InterruptedError:
                 self._usable = False
@@ -311,7 +382,12 @@ class MarlinPrinter:
         payload = f"N{number} {command}"
         return f"{payload}*{_marlin_checksum(payload)}\n".encode("ascii")
 
-    def _motion_batch(self, commands, on_temp, acknowledged) -> None:
+    def _motion_batch(
+        self,
+        commands: list[tuple[int, str]],
+        on_temp: Callable[[Temperatures], None] | None,
+        acknowledged: Callable[[int, str], None],
+    ) -> None:
         with self._command_lock:
             if not self._usable or self._stopped.is_set():
                 raise MarlinError("Serial session needs reconnecting.")
@@ -319,15 +395,25 @@ class MarlinPrinter:
             end = start + len(commands) - 1
             self.in_flight_count = len(commands)
             try:
-                self._write(b"".join(self._frame(start + index, cmd) for index, (_, cmd) in enumerate(commands)))
+                self._write(
+                    b"".join(
+                        self._frame(start + index, cmd)
+                        for index, (_, cmd) in enumerate(commands)
+                    )
+                )
                 resend_from = None
                 while self._line_no <= end and self._line_no != resend_from:
                     _, resend = self._response(
-                        self.ack_timeout, self._line_no, on_temp, batch_end=end,
+                        self.ack_timeout,
+                        self._line_no,
+                        on_temp,
+                        batch_end=end,
                     )
                     if resend is not None:
                         if resend_from is not None:
-                            raise MarlinError("Multiple resend requests while draining a motion batch.")
+                            raise MarlinError(
+                                "Multiple resend requests while draining a motion batch."
+                            )
                         resend_from = resend
                         self.resend_count += 1
                         continue
@@ -344,15 +430,18 @@ class MarlinPrinter:
             # Marlin discarded frames beginning with the requested line.
             # Replay those frames one at a time after draining accepted predecessors.
             self._numbered_ack = False
-            for index, command in commands[resend_from - start:]:
+            for index, command in commands[resend_from - start :]:
                 self.send_command(command, on_temp=on_temp, require_numbered=True)
                 acknowledged(index, command)
 
     def stream_commands(
-        self, commands: Iterable[str], on_sent: Optional[Callable[[int], None]] = None,
-        on_temp: Optional[Callable[[Temperatures], None]] = None,
-        on_pos: Optional[Callable[[float, float, float], None]] = None,
-        *, before_send: Optional[Callable[[], None]] = None,
+        self,
+        commands: Iterable[str],
+        on_sent: Callable[[int], None] | None = None,
+        on_temp: Callable[[Temperatures], None] | None = None,
+        on_pos: Callable[[float, float, float], None] | None = None,
+        *,
+        before_send: Callable[[], None] | None = None,
     ) -> None:
         motion = MotionState()
 
@@ -369,13 +458,21 @@ class MarlinPrinter:
                 before_send()
             index, command = item
             item = next(pending, None)
-            if command and self.pipeline and self._numbered_ack and command_word(command) in {"G0", "G1"}:
+            if (
+                command
+                and self.pipeline
+                and self._numbered_ack
+                and command_word(command) in {"G0", "G1"}
+            ):
                 batch = [(index, command)]
                 length = len(self._frame(self._line_no, command))
                 while len(batch) < 6 and item is not None:
                     _, candidate = item
                     size = len(candidate) + len(str(self._line_no + len(batch))) + 7
-                    if command_word(candidate) not in {"G0", "G1"} or length + size > 96:
+                    if (
+                        command_word(candidate) not in {"G0", "G1"}
+                        or length + size > 96
+                    ):
                         break
                     batch.append(item)
                     length += size
@@ -389,9 +486,16 @@ class MarlinPrinter:
                 self.send_command(command, on_temp=on_temp)
             acknowledged(index, command)
 
-
     def get_firmware_info(self) -> list[str]:
-        return self.send_command("M115")
+        lines = self.send_command("M115")
+        if not any("FIRMWARE_NAME:" in line for line in lines):
+            # After an interrupted upload, Marlin may still be writing commands to the file.
+            try:
+                self.send_command("M29")
+            except MarlinCommandError:
+                pass
+            lines = self.send_command("M115")
+        return lines
 
     def get_temperatures(self) -> Temperatures:
         lines = self.send_command("M105")
@@ -403,6 +507,16 @@ class MarlinPrinter:
     def emergency_stop(self) -> None:
         """Invalidate the session before sending the firmware emergency command."""
         self._stopped.set()
+        if self._sd_saving:
+            # Marlin captures commands and disables its emergency parser while saving.
+            with self._command_lock, self._write_lock:
+                if self._ser is not None and self._sd_saving:
+                    self._ser.write(b"\nM29\n")
+                    deadline = time.monotonic() + 1
+                    while time.monotonic() < deadline:
+                        if b"saving file" in self._ser.readline(4096).lower():
+                            break
+                    self._sd_saving = False
         with self._write_lock:
             self._usable = False
             if self._ser is not None and self._ser.write(b"\nM112\n") != 6:

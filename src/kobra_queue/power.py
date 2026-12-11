@@ -5,8 +5,8 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
 
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
@@ -26,13 +26,17 @@ def prevent_windows_sleep() -> Iterator[None]:
     if prev == 0:
         logger.warning("SetThreadExecutionState failed to enable sleep prevention.")
     else:
-        logger.info("Windows sleep prevention enabled (ES_CONTINUOUS | ES_SYSTEM_REQUIRED).")
+        logger.info(
+            "Windows sleep prevention enabled (ES_CONTINUOUS | ES_SYSTEM_REQUIRED)."
+        )
 
     try:
         yield
     finally:
         res = kernel32.SetThreadExecutionState(ES_CONTINUOUS)
         if res == 0:
-            logger.warning("SetThreadExecutionState failed to restore normal sleep state.")
+            logger.warning(
+                "SetThreadExecutionState failed to restore normal sleep state."
+            )
         else:
             logger.info("Windows sleep prevention cleared.")
